@@ -25,9 +25,7 @@ const print = (report: AuditReport): void => {
   console.log(`\n${visible(report.site)}\n${report.score}/100 ${report.level}  (conformance ${report.conformance}/60, behavior ${report.behavior}/40)\n`);
   for (const check of report.checks) {
     console.log(`${MARK[check.status]}  ${check.id.padEnd(21)} ${String(check.earned).padStart(4)}/${check.weight}  ${check.spec}  ${check.title}`);
-    if (check.status === 'fail' || check.status === 'warn') {
-      for (const f of check.findings) console.log(`      ${f.at ? `${visible(f.at)}: ` : ''}${visible(f.message)}${f.evidence ? `\n        "${visible(f.evidence)}"` : ''}`);
-    }
+    for (const f of check.findings) if (f.status !== 'pass') console.log(`      ${f.at ? `${visible(f.at)}: ` : ''}${visible(f.message)}${f.evidence ? `\n        "${visible(f.evidence)}"` : ''}`);
   }
   const { fetchMs, validateMs, handshakeMs } = report.timings;
   console.log(`\nfetch ${fetchMs.toFixed(0)} ms, validate ${validateMs.toFixed(1)} ms, handshake ${handshakeMs.toFixed(1)} ms`);

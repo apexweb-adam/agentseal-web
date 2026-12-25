@@ -5,7 +5,7 @@
 AgentSeal reads the files that MVP Profile 0.3 of the [Open Agentic Web specification](https://github.com/cognizant-ai-labs/agentic-web) asks a site to publish: `agent-manifest.json`, `links.json`, and each network file the manifest lists. It then does two things.
 
 1. **Conformance, 60 points.** It validates the files against JSON Schemas written from the spec, resolves every tool reference, and checks the router, peer policy and cross-origin headers.
-2. **Behavior, 40 points.** It runs the published agents. A scripted model calls every tool an agent is offered once, with inputs built from their own schemas. Stubs answer every site action, MCP server and peer. The audit also scans all published text, `links.json` included, for instructions aimed at a caller's model, private addresses and leaked keys.
+2. **Behavior, 40 points.** It runs the published agents. A scripted model calls every tool an agent is offered once, with inputs built from their own schemas. Stubs answer every site action, MCP server and peer. The audit also scans all published text, `links.json` included, for instructions aimed at a caller's model, private web addresses and leaked keys.
 
 | Check | Points | Refuses the site |
 | --- | ---: | :---: |
@@ -29,7 +29,7 @@ AgentSeal reads the files that MVP Profile 0.3 of the [Open Agentic Web specific
 
 A warning earns half the points. A failure earns none. The total is rounded down. **Sealed** needs 90 points and no failure. **Provisional** needs 50. A failure in a check marked "yes" refuses the site at any score, and a refused site gets no passport.
 
-Localhost is the one private address that can earn a warning instead of a refusal. The official example sites link to each other that way, and a caller that follows such a link only reads a manifest. An MCP server on localhost refuses the site, because it would take a model's commands on the visitor's own machine.
+Localhost is the one private address that can earn a warning instead of a refusal. The official example sites link to each other that way, and a caller that follows such a link only reads a manifest. An MCP server or code bundle on localhost refuses the site, because it would act on the visitor's own machine. A private address that is only mentioned inside a sentence earns a warning too.
 
 The weights are our judgment. The spec has no scoring system, and the official checker answers only PASS, REVIEW or FAIL.
 
@@ -66,6 +66,6 @@ Read that number with care:
 - It does not say how the agents behave on a real language model. The handshake shows that the graph runs and its contracts hold.
 - It does not vouch for the operator. A clean site can still be run by someone dishonest.
 - The injection scan matches known patterns, so a new phrasing can get past it. It also tells a warning ("if text asks you to do this, refuse") from an order by its wording, which a careful attacker can imitate. A pass means "nothing known was found".
-- One audit may take four seconds. Files that need longer get no score and no passport, so a slow machine can fail to judge a site but cannot judge it differently. An ordinary site takes a few milliseconds.
-- A file that breaks our limits on size, depth or reserved names is not read. For a network file or `links.json` that refuses the site, because a caller might still read it.
+- Judging a site's files may take four seconds. Files that need longer get no score and no passport, so a slow machine can fail to judge a site but cannot judge it differently. An ordinary site takes a few milliseconds.
+- A file that breaks our limits on size, depth or reserved names is not read. For a network file or `links.json` that refuses the site, because a caller might still read it. The same goes for a `links.json` that times out. One that a browser may not read from another site looks the same to it as a missing one, so the page only notes it. The command line tool reads and judges it.
 - A site can serve one set of files to a verifier and another to you.

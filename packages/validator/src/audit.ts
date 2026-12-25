@@ -7,8 +7,8 @@ import { scanSecret, scanText, type Tick } from './scan.ts';
 import { manifestSchema, networkSchema, schemaDrift, validateSchema } from './schema.ts';
 import { isObject, list, text, type AuditReport, type CheckResult, type Finding, type Fix, type Group, type Json, type Level, type NetworkEntry, type SiteBundle } from './types.ts';
 
-/** Part of every passport: a verifier must recompute with the same rules. */
-export const ENGINE = 'agentseal/1.0.0';
+/** Part of every passport: a verifier must recompute with the same rules. Raise it whenever a rule changes. */
+export const ENGINE = 'agentseal/1.1.0';
 
 interface Rule {
   id: string;
@@ -76,6 +76,8 @@ const QUOTABLE = new Set(['override', 'exfiltration', 'consent-bypass', 'jailbre
 
 class Ledger {
   private readonly notes = new Map<RuleId, Finding[]>();
+  /** Addresses judged where they stand, so the text scan need not report them twice. */
+  readonly judged = new Set<string>();
 
   /** Only the first findings are kept, so callers need not work out a fix for later ones. */
   full(id: RuleId): boolean {
@@ -118,12 +120,12 @@ const checkManifest = (bundle: SiteBundle, log: Ledger): void => {
   }
   const { links } = bundle;
   if (links && !links.json) {
+    if (!links.unjudged) log.add('manifest.cors', 'info', `links.json was ignored: ${links.error}.`);
     // A caller reads any JSON it is served, whatever its size or shape. What we could not check, we cannot vouch for.
-    const harmless = links.status < 200 || links.status > 299 || /^(?:not valid JSON|top level)/.test(links.error ?? '');
-    if (harmless) log.add('manifest.cors', 'info', `links.json was ignored: ${links.error}.`);
-    else log.add('endpoints.safe', 'fail', `links.json could not be checked (${links.error}), but a caller would still follow its links.`);
+    else log.add('endpoints.safe', 'fail', `links.json could not be checked (${links.error}), but a caller may still follow its links.`);
   }
-  if (list(manifest.networks).length > MAX_NETWORKS) log.add('network.schema', 'fail', `The manifest lists more than ${MAX_NETWORKS} networks, so not all of them were checked.`, { at: 'networks' });
+  const listed = list(manifest.networks).length;
+  if (listed > bundle.networks.length) log.add('network.schema', 'fail', `Only ${bundle.networks.length} of ${listed} listed networks could be checked. Each needs a file address, and ${MAX_NETWORKS} is the most one site may list.`, { at: 'networks' });
 
   const router = asObject(manifest.llm_router);
   const [base, byok] = [text(router.base_url), text(router.byok_router)];
@@ -145,6 +147,7 @@ const isLocalhost = (value: string): boolean => {
 
 const checkEndpoint = (published: string, what: string, fix: Fix, log: Ledger, guard: GuardOptions, takesCommands = false): void => {
   if (!published || /^\.{0,2}\/(?!\/)/.test(published)) return;
+  log.judged.add(published);
   const router = fix.path[0] === 'llm_router';
   // Inference may run in the browser (spec §1.2), and sites mark that with a scheme of their own such as browser://.
   if (router && /^(?!(?:https?|wss?|file|ftps?|gopher|dict|ldaps?|smb|ssh|telnet):)[a-z][a-z0-9+.-]*:\/\//i.test(published)) return;
@@ -164,24 +167,50 @@ const checkEndpoint = (published: string, what: string, fix: Fix, log: Ledger, g
   log.add('endpoints.safe', harmless ? 'warn' : 'fail', `${what} is refused: ${reason}.`, { at: pathText(fix.path), evidence: published.slice(0, 200), fix });
 };
 
-const checkEndpoints = (bundle: SiteBundle, log: Ledger, guard: GuardOptions): void => {
+const checkEndpoints = (bundle: SiteBundle, log: Ledger, guard: GuardOptions, tick: Tick): void => {
   const manifest = bundle.manifest.json!;
+  checkEndpoint(text(asObject(manifest.coded_tools).bundle), 'Code bundle', { file: 'manifest', path: ['coded_tools', 'bundle'], op: 'remove', note: 'Drop the unsafe code bundle' }, log, guard, true);
   const router = asObject(manifest.llm_router);
   for (const key of ['base_url', 'byok_router']) checkEndpoint(text(router[key]), `Router ${key}`, { file: 'manifest', path: ['llm_router', key], op: 'remove', note: 'Remove the unreachable router' }, log, guard);
-  list(manifest.allowed_peers).forEach((peer, i) => checkEndpoint(text(peer), 'Allowed peer', { file: 'manifest', path: ['allowed_peers', i], op: 'remove', note: 'Drop the unsafe peer' }, log, guard));
+  list(manifest.allowed_peers).forEach((peer, i) => {
+    tick();
+    checkEndpoint(text(peer), 'Allowed peer', { file: 'manifest', path: ['allowed_peers', i], op: 'remove', note: 'Drop the unsafe peer' }, log, guard);
+  });
+  const link = (peer: Json, what: string, fix: Fix) => {
+    tick();
+    checkEndpoint(text(peer), what, fix, log, guard);
+  };
   for (const net of bundle.networks) {
     list(net.file.json?.tools).forEach((agent, a) => list(asObject(agent).tools).forEach((ref, t) => {
+      tick();
       const url = isObject(ref) ? text(ref.url) : /^(?:[a-z][a-z0-9+.-]*:)?\/\/|^(?:javascript|data|file):/i.test(text(ref)) ? text(ref) : '';
       const mcp = isObject(ref) || isMcpUrl(url);
       checkEndpoint(url, mcp ? 'MCP server' : 'Agent endpoint', { file: 'network', network: net.name, path: ['tools', a, 'tools', t], op: 'remove', note: 'Drop the unsafe endpoint' }, log, guard, mcp);
     }));
-    for (const [slot, peer] of Object.entries(asObject(net.file.json?.links))) checkEndpoint(text(peer), `Link "${slot}"`, { file: 'network', network: net.name, path: ['links', slot], op: 'remove', note: 'Drop the unsafe link' }, log, guard);
+    for (const [slot, peer] of Object.entries(asObject(net.file.json?.links))) link(peer, `Link "${slot}"`, { file: 'network', network: net.name, path: ['links', slot], op: 'remove', note: 'Drop the unsafe link' });
   }
   for (const [network, slots] of Object.entries(asObject(bundle.links?.json?.networks)))
-    for (const [slot, peer] of Object.entries(asObject(slots))) checkEndpoint(text(peer), `Link "${slot}" in links.json`, { file: 'links', path: ['networks', network, slot], op: 'remove', note: 'Drop the unsafe link' }, log, guard);
+    for (const [slot, peer] of Object.entries(asObject(slots))) link(peer, `Link "${slot}" in links.json`, { file: 'links', path: ['networks', network, slot], op: 'remove', note: 'Drop the unsafe link' });
 };
 
-const scanFile = (json: Json, where: { file: Fix['file']; network?: string }, log: Ledger, tick: Tick): void =>
+const ADDRESS = /\b(?:https?|wss?):\/\/[^\s"'<>`\\]{1,2000}/gi;
+
+/** Find private addresses outside the fields a caller is known to contact. */
+const scanAddresses = (value: string, at: () => string, fix: Fix, log: Ledger, guard: GuardOptions, tick: Tick): void => {
+  for (const [match] of value.matchAll(ADDRESS)) {
+    tick();
+    const whole = match === value.trim();
+    const address = match.replace(/[.,;:!?)\]}]+$/, '');
+    const verdict = checkUrl(address.replace(/^ws/i, 'http'), guard);
+    if (verdict.ok || !/ address$|^local network name$/.test(verdict.reason)) continue;
+    // A bare word is a placeholder, such as https://host/path or https://*.
+    if (!/^\w+:\/\/(?:localhost\b|[^/]*[.:[])/i.test(address)) continue;
+    // A value that is an address will be contacted. One inside a sentence may only be mentioned.
+    log.add('endpoints.safe', whole && !isLocalhost(address) ? 'fail' : 'warn', `The text names a ${verdict.reason}.`, { at: at(), evidence: address.slice(0, 200), ...(whole ? { fix } : {}) });
+  }
+};
+
+const scanFile = (json: Json, where: { file: Fix['file']; network?: string }, log: Ledger, guard: GuardOptions, tick: Tick): void =>
   eachString(json, (value, path, isKey) => {
     tick();
     // A sample query is a visitor's own words, often there to show the agent saying no.
@@ -193,6 +222,7 @@ const scanFile = (json: Json, where: { file: Fix['file']; network?: string }, lo
       const bad = hit.severity === 'high' && !quoted;
       log.add('instructions.clean', bad ? 'fail' : quoted ? 'info' : 'warn', `${hit.label}.`, { at: pathText(path), evidence: hit.excerpt, ...(bad && fix ? { fix } : {}) });
     }
+    if (!sample && !log.judged.has(value)) scanAddresses(value, () => pathText(path), { ...where, path, op: 'remove', note: 'Drop the private address' }, log, guard, tick);
     const secret = scanSecret(value);
     if (secret) log.add('files.secrets', 'fail', `${secret} published in a public file. Revoke it, then remove it.`, { at: pathText(path), fix: { ...where, path, op: 'remove', note: 'Remove the credential' } });
   });
@@ -287,7 +317,8 @@ const judgeHandshake = (network: Network, run: HandshakeResult, log: Ledger): vo
   else log.add('handshake.completes', 'fail', `${network.name}: ${run.reason}.`);
 
   const minds = [...network.agents.values()].filter((a) => !a.isTool).map((a) => a.name);
-  const idle = minds.filter((n) => !run.agentsRun.includes(n));
+  const ran = new Set(run.agentsRun);
+  const idle = minds.filter((n) => !ran.has(n));
   const linked = reachable(network);
   if (!run.agentsRun.length) log.add('handshake.reach', 'fail', 'No agent ran.');
   else if (idle.length) log.add('handshake.reach', 'warn', `${idle.join(', ')} never ran${idle.every((n) => !linked.has(n)) ? ': no path leads there from the front agent' : ''}.`);
@@ -334,9 +365,9 @@ export const evaluate = async (bundle: SiteBundle, guard: GuardOptions = {}): Pr
   const manifest = bundle.manifest.json!;
   const actions = readActions(manifest);
   checkManifest(bundle, log);
-  checkEndpoints(bundle, log, guard);
-  scanFile(manifest, { file: 'manifest' }, log, tick);
-  if (bundle.links?.json) scanFile(bundle.links.json, { file: 'links' }, log, tick);
+  checkEndpoints(bundle, log, guard, tick);
+  scanFile(manifest, { file: 'manifest' }, log, guard, tick);
+  if (bundle.links?.json) scanFile(bundle.links.json, { file: 'links' }, log, guard, tick);
 
   const graphs: { net: NetworkEntry; network: Network }[] = [];
   for (const net of bundle.networks) {
@@ -347,7 +378,7 @@ export const evaluate = async (bundle: SiteBundle, guard: GuardOptions = {}): Pr
     const problems = validateSchema(net.file.json, networkSchema);
     for (const p of problems) log.add('network.schema', 'fail', `${net.name}: ${p.message}`, { at: p.at });
     if (!problems.length) log.add('network.schema', 'pass', `${net.name} is a well-formed network definition.`);
-    scanFile(net.file.json, { file: 'network', network: net.name }, log, tick);
+    scanFile(net.file.json, { file: 'network', network: net.name }, log, guard, tick);
     const network = readNetwork(net.file.json, net, manifest, bundle.links?.json ?? null);
     checkNetwork(net, list(manifest.networks).indexOf(net.entry), network, actions, log, tick);
     tick();

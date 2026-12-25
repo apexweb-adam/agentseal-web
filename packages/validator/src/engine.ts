@@ -146,11 +146,13 @@ export const runNetwork = async (request: string, options: RunOptions): Promise<
     const out: Bound[] = [];
     const taken = new Set<string>();
     const repeats = new Map<string, number>();
+    // Names that shorten to the same text share one counter, or thousands of them would each search from the start.
     const add = (ref: Ref, name: string, description: string, parameters: JsonObject | null, remote?: string) => {
-      const stem = toolId(name);
-      let id = stem;
+      budget.tick();
+      let id = toolId(name);
+      const stem = id.slice(0, 54);
       for (let n = repeats.get(stem) ?? 2; taken.has(id); n++) {
-        id = `${stem.slice(0, 54)}_${n}`;
+        id = `${stem}_${n}`;
         repeats.set(stem, n + 1);
       }
       taken.add(id);
@@ -166,7 +168,8 @@ export const runNetwork = async (request: string, options: RunOptions): Promise<
       } else if (ref.kind === 'peer' || ref.kind === 'slot') {
         if (host.peer) add(ref, ref.name, `Ask the agent network published at ${ref.kind === 'peer' ? ref.url : `the site linked as "${ref.name}"`}. The visitor approves each contact.`, null);
       } else if (ref.kind === 'mcp' && host.offerMcp) {
-        for (const tool of await host.offerMcp(ref, context)) if (!ref.allow || ref.allow.includes(tool.name)) add(ref, tool.name, tool.description, tool.parameters, tool.name);
+        const allow = ref.allow && new Set(ref.allow);
+        for (const tool of await host.offerMcp(ref, context)) if (!allow || allow.has(tool.name)) add(ref, tool.name, tool.description, tool.parameters, tool.name);
       }
     }
     return out;
@@ -206,6 +209,7 @@ export const runNetwork = async (request: string, options: RunOptions): Promise<
     onEvent({ type: 'agent', agent: agent.name, depth, request: ask });
     const context: CallContext = { agent: agent.name, depth, signal, budget };
     const tools = await bind(agent, context);
+    const byName = new Map(tools.map((t) => [t.name, t]));
     const offered = tools.map(({ name, description, parameters }) => ({ name, description, parameters }));
     const turn: Message[] = [{ role: 'user', content: ask }];
     const steps = Math.min(network.maxSteps ?? budget.limits.steps, budget.limits.steps);
@@ -227,7 +231,7 @@ export const runNetwork = async (request: string, options: RunOptions): Promise<
       // One call at a time: concurrency is fixed at one, so confirmations never overlap.
       for (const call of reply.calls) {
         budget.spend('toolCalls');
-        const tool = tools.find((t) => t.name === call.name);
+        const tool = byName.get(call.name);
         onEvent({ type: 'call', agent: agent.name, depth, kind: tool?.ref.kind ?? 'missing', tool: call.name, args: call.args });
         let outcome: Outcome;
         try {

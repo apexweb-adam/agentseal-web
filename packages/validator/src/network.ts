@@ -121,7 +121,7 @@ export const readNetwork = (json: JsonObject, entry: { name: string; frontMan: s
   // The reference runtime offers the front agent every action the manifest lists, even when no agent names it.
   const named = new Set([...agents.values()].flatMap((a) => a.refs.filter((r) => r.kind === 'action').map((r) => r.name)));
   const front = agents.get(entry.frontMan);
-  if (front && !named.size) front.refs.push(...[...actions.keys()].map((name): Ref => ({ kind: 'action', name })));
+  if (front && !named.size) for (const name of actions.keys()) front.refs.push({ kind: 'action', name });
   const config = isObject(json.llm_config) ? json.llm_config : {};
   return {
     name: entry.name,

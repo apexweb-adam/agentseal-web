@@ -4,9 +4,11 @@ import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { gzipSync } from 'node:zlib';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { auditSite, createIssuer, issuePassport } from '../packages/validator/src/index.ts';
-import { BASE, sample, serveFiles } from './helpers.ts';
+import { guardedFetch } from '../packages/validator/src/node-fetch.ts';
+import { BASE, sample, serveFiles, statusOf } from './helpers.ts';
 
 const CLI = join(import.meta.dirname, '../packages/validator/src/cli.ts');
 const run = (...args: string[]) => new Promise<{ code: number; out: string }>((resolve) => {
@@ -25,6 +27,45 @@ const publish = async (): Promise<{ url: string; server: Server; put: (jwt: stri
   await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
   return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/`, server, put: (jwt) => { passport = jwt; } };
 };
+
+describe('a links.json that is awkward to fetch', () => {
+  /** The conformant sample, with a private link in a links.json that is served in some roundabout way. */
+  const audit = async (serve: (json: string, hop: number, send: (status: number, headers: Record<string, string>, body?: string | Buffer) => void) => void) => {
+    const { files } = sample('meridian');
+    const links = JSON.stringify({ networks: { meridian_shop: { partner: 'http://169.254.169.254/latest/' } } });
+    const server = createServer((req, res) => {
+      const url = new URL(req.url!, 'http://x');
+      const send = (status: number, headers: Record<string, string>, body?: string | Buffer) => void res.writeHead(status, { 'access-control-allow-origin': '*', ...headers }).end(body);
+      const file = files[`${BASE}${url.pathname.slice(1)}`];
+      if (url.pathname === '/links.json') serve(links, Number(url.searchParams.get('hop')), send);
+      else send(file ? 200 : 404, {}, JSON.stringify(file));
+    });
+    await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+    const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    try {
+      const { report } = await auditSite(origin, { trustedOrigins: [origin], fetch: guardedFetch([origin]) });
+      return { level: report.level, note: report.checks.find((c) => c.id === 'endpoints.safe')!.findings[0]!.message, status: statusOf(report, 'endpoints.safe') };
+    } finally {
+      server.close();
+    }
+  };
+
+  it('is unpacked and judged', async () => {
+    expect(await audit((json, _, send) => send(200, { 'content-encoding': 'gzip' }, gzipSync(json)))).toMatchObject({ level: 'refused', note: expect.stringContaining('metadata') });
+  });
+  it('is followed through as many redirects as a browser follows', async () => {
+    expect(await audit((json, hop, send) => (hop < 15 ? send(302, { location: `/links.json?hop=${hop + 1}` }) : send(200, {}, json)))).toMatchObject({ level: 'refused', note: expect.stringContaining('metadata') });
+  });
+  it.each<[string, Parameters<typeof audit>[0]]>([
+    ['is packed in an unknown format', (json, _, send) => send(200, { 'content-encoding': 'zstd' }, json)],
+    ['is not what its header says', (json, _, send) => send(200, { 'content-encoding': 'gzip' }, json)],
+    ['unpacks to more than 2 MB', (json, _, send) => send(200, { 'content-encoding': 'gzip' }, gzipSync(json + ' '.repeat(3_000_000)))],
+    ['redirects for ever', (_, hop, send) => send(302, { location: `/links.json?hop=${hop + 1}` })],
+    ['redirects to a private address', (_, __, send) => send(302, { location: 'http://10.0.0.1/links.json' })],
+  ])('refuses the site when it %s', async (_, serve) => {
+    expect(await audit(serve)).toMatchObject({ level: 'refused', note: expect.stringContaining('could not be checked') });
+  });
+});
 
 describe('command line', () => {
   let site: Awaited<ReturnType<typeof publish>>;

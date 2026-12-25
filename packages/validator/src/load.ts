@@ -58,35 +58,47 @@ const corsOf = (response: Response, url: string): LoadedFile['cors'] => {
   return new URL(url).origin === location.origin ? 'unseen' : 'reader';
 };
 
-export const loadFile = async (role: LoadedFile['role'], address: string, options: LoadOptions): Promise<LoadedFile> => {
+interface Download {
+  file: LoadedFile;
+  bytes: Uint8Array<ArrayBuffer> | null;
+}
+
+const download = async (role: LoadedFile['role'], address: string, options: LoadOptions): Promise<Download> => {
   const started = performance.now();
   const file: LoadedFile = { role, url: address, status: 0, bytes: 0, text: '', json: null, digest: '', ms: 0, cors: 'unknown' };
-  const done = (error?: string): LoadedFile => ({ ...file, ms: performance.now() - started, ...(error ? { error } : {}) });
+  const done = (bytes: Download['bytes'], error?: string, unjudged = false): Download => ({ bytes, file: { ...file, ms: performance.now() - started, ...(error ? { error } : {}), ...(unjudged ? { unjudged } : {}) } });
   const verdict = checkUrl(address, options);
-  if (!verdict.ok) return done(`not requested: ${verdict.reason}`);
+  if (!verdict.ok) return done(null, `not requested: ${verdict.reason}`);
   try {
     const response = await (options.fetch ?? publicFetch)(verdict.url.href, { signal: AbortSignal.timeout(options.timeoutMs ?? 10_000) });
     file.status = response.status;
     file.url = response.url || verdict.url.href;
     // A redirect is a new destination, so it passes the same guard (spec §5).
     const landed = checkUrl(file.url, options);
-    if (!landed.ok) return done(`redirected to a refused address: ${landed.reason}`);
-    if (!response.ok) return done(`answered ${response.status}`);
+    if (!landed.ok) return done(null, `redirected to a refused address: ${landed.reason}`, true);
+    if (!response.ok) return done(null, `answered ${response.status}`);
     file.cors = corsOf(response, file.url);
     const bytes = await readBounded(response);
     file.bytes = bytes.byteLength;
-    file.digest = await sha256(bytes);
-    file.text = new TextDecoder().decode(bytes);
-    const parsed = parseUntrusted(file.text);
-    if (!parsed.ok) return done(parsed.reason);
-    file.json = parsed.value;
-    return done();
+    return done(bytes);
   } catch (error) {
     const e = error as Error;
-    if (e.name === 'TimeoutError') return done('timed out');
-    return done(e instanceof TypeError ? 'no readable answer: the host is unreachable or does not allow cross-origin reads' : e.message);
+    // Node's own requests report a passed deadline as an abort.
+    if (/^(?:Timeout|Abort)Error$/.test(e.name)) return done(null, 'timed out', true);
+    // A browser reports a missing file, a dead host and a file it may not share all in this one way.
+    const unreachable = e instanceof TypeError && !file.status;
+    return done(null, unreachable ? 'no readable answer: the host is unreachable or does not allow cross-origin reads' : e.message, !unreachable);
   }
 };
+
+const parse = async ({ file, bytes }: Download): Promise<LoadedFile> => {
+  if (!bytes) return file;
+  const read = { ...file, digest: await sha256(bytes), text: new TextDecoder().decode(bytes) };
+  const parsed = parseUntrusted(read.text);
+  return parsed.ok ? { ...read, json: parsed.value } : { ...read, error: parsed.reason, ...(parsed.limit ? { unjudged: true } : {}) };
+};
+
+export const loadFile = async (role: LoadedFile['role'], address: string, options: LoadOptions): Promise<LoadedFile> => parse(await download(role, address, options));
 
 const FILE = /\.(?:html?|json|jwt|php|aspx?|jsp)$/i;
 
@@ -137,17 +149,20 @@ export const loadSite = async (input: string, options: LoadOptions = {}): Promis
     const home = manifest.url.slice(0, manifest.url.lastIndexOf('/') + 1);
     // Even when the address names one network, the whole site is judged, because a passport stands for the site.
     const usable = entries.filter((e) => text(e.hocon)).slice(0, MAX_NETWORKS);
-    const [links, ...files] = await Promise.all([
+    // A manifest can list one file twenty times, so each address is fetched and read once.
+    const addresses = usable.map((entry) => resolveFile(text(entry.hocon), home));
+    const [links, ...downloads] = await Promise.all([
       loadFile('links', `${home}links.json`, options),
-      ...usable.map((entry) => loadFile('network', resolveFile(text(entry.hocon), home), options)),
+      ...[...new Set(addresses)].map(async (address) => ({ address, ...(await download('network', address, options)) })),
     ]);
-    // A manifest can list one large file twenty times, so the whole site shares an allowance.
+    // Reading costs time, so the whole site shares an allowance, and what exceeds it is never parsed.
     let total = manifest.bytes + links.bytes;
-    for (const file of files) {
+    const files = new Map<string, LoadedFile>();
+    for (const { address, file, bytes } of downloads) {
       total += file.bytes;
-      if (total > SITE_BYTES && file.json) Object.assign(file, { json: null, text: '', error: `was skipped: the site's agent files add up to more than ${SITE_BYTES / 1e6} MB` });
+      files.set(address, total > SITE_BYTES && bytes ? { ...file, error: `was skipped: the site's agent files add up to more than ${SITE_BYTES / 1e6} MB`, unjudged: true } : await parse({ file, bytes }));
     }
-    const networks: NetworkEntry[] = usable.map((entry, i) => ({ name: text(entry.name), frontMan: text(entry.front_man), file: files[i]!, entry }));
+    const networks: NetworkEntry[] = usable.map((entry, i) => ({ name: text(entry.name), frontMan: text(entry.front_man), file: files.get(addresses[i]!)!, entry }));
     return { base: home, manifest, links: links.status === 404 ? null : links, networks };
   }
   throw new SiteError(`No agent-manifest.json found. Tried: ${tried.join('; ')}.`);

@@ -52,6 +52,8 @@ export interface LoadedFile {
    */
   cors: 'open' | 'reader' | 'closed' | 'unseen' | 'unknown';
   error?: string;
+  /** The file was served, or may have been, but we could not judge it. A caller with other limits might still read it. */
+  unjudged?: boolean;
 }
 
 export interface NetworkEntry {

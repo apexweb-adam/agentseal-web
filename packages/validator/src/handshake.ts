@@ -102,8 +102,8 @@ export const runHandshake = async (network: Network, actions: Map<string, Action
   }
   note('offer', front.name, `Offers ${front.refs.length} ${front.refs.length === 1 ? 'capability' : 'capabilities'}`);
 
-  // Large honest networks need room; the caps still bound a hostile one.
-  const budget = new Budget({ depth: 12, agentRuns: 400, toolCalls: 1200, remoteCalls: 200, steps: 4, history: 0, elapsedMs: AUDIT_MS }, started);
+  // Counting calls would fail a large honest network, so only depth and time bound this run.
+  const budget = new Budget({ depth: 12, agentRuns: Infinity, toolCalls: Infinity, remoteCalls: Infinity, steps: 4, history: 0, elapsedMs: AUDIT_MS }, started);
   const probed = new Set<string>();
   // The scripted model gives each agent one pass: call every tool once, then answer.
   const model: Model = async ({ agent, tools, messages }) => {

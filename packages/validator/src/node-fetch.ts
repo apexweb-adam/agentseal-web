@@ -1,11 +1,16 @@
 import { lookup } from 'node:dns';
 import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
-import { Readable } from 'node:stream';
+import { pipeline, Readable, type Transform } from 'node:stream';
+import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib';
 import { addressProblem, checkUrl } from './guard.ts';
 import { CALLER, type Fetcher } from './load.ts';
 
-const MAX_REDIRECTS = 5;
+// The number a browser follows. With fewer, a file could hide behind redirects that every caller follows.
+const MAX_REDIRECTS = 20;
+
+/** Every caller unpacks these unasked, so we do too. The reader's size limit applies to what comes out. */
+const UNPACK: Record<string, () => Transform> = { gzip: createGunzip, 'x-gzip': createGunzip, deflate: createInflate, br: createBrotliDecompress };
 
 /**
  * A fetch for servers and CI. It checks every redirect, and it checks the address a name resolves to at
@@ -35,8 +40,20 @@ export const guardedFetch = (trustedOrigins: readonly string[] = []): Fetcher =>
         const headers = new Headers();
         for (const [key, value] of Object.entries(res.headers)) if (typeof value === 'string') headers.set(key, value);
         const status = res.statusCode ?? 502;
+        const encoding = (headers.get('content-encoding') ?? '').trim().toLowerCase();
+        let body: Readable = res;
+        if (encoding && encoding !== 'identity') {
+          const unpack = Object.hasOwn(UNPACK, encoding) ? UNPACK[encoding]!() : null;
+          if (!unpack) {
+            res.destroy();
+            return reject(new Error('packed in a format AgentSeal cannot unpack'));
+          }
+          // A failure ends the unpacked stream too, and its reader reports it.
+          body = pipeline(res, unpack, () => {});
+          headers.delete('content-length');
+        }
         const empty = [204, 205, 304].includes(status);
-        resolve(new Response(empty ? null : (Readable.toWeb(res) as ReadableStream<Uint8Array>), { status, headers }));
+        resolve(new Response(empty ? null : (Readable.toWeb(body) as ReadableStream<Uint8Array>), { status, headers }));
       });
       req.on('error', reject);
       req.end();
