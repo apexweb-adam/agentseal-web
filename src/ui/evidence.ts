@@ -31,7 +31,7 @@ const findings = (report: AuditReport): Node[] => {
 const transcript = (steps: HandshakeStep[]): Node[] => {
   if (!steps.length) return [h('p', { class: 'muted' }, 'No network could be read, so there was nothing to run.')];
   return [
-    h('p', { class: 'lead' }, 'The published agents ran in a worker with no network access. A scripted model called every tool once, and stubs answered.'),
+    h('p', { class: 'lead' }, 'The published agents ran in a worker with no network access. A scripted model called every tool it was offered once, and stubs answered.'),
     h('ol', { class: 'steps' }, ...steps.slice(0, MAX_STEPS).map((s) => h('li', { class: s.ok ? s.state : 'bad' }, h('span', { class: 'state' }, s.state), h('span', { class: 'actor' }, s.actor), h('span', {}, s.message)))),
     ...(steps.length > MAX_STEPS ? [h('p', { class: 'muted' }, `${steps.length - MAX_STEPS} more steps not shown.`)] : []),
   ];
@@ -68,7 +68,7 @@ const failure = (bench: Bench): Node[] => [
   h('div', { class: 'failure' },
     h('h3', {}, 'This site could not be audited'),
     h('p', {}, bench.error ?? ''),
-    h('p', { class: 'muted' }, 'A browser can only read files that a site shares with other origins. The command line tool has no such limit:'),
+    h('p', { class: 'muted' }, 'A browser can only read files that a site shares with other origins. If that is the cause, the command line tool can still read them:'),
     h('code', { class: 'cli' }, `npx https://apexweb-adam.github.io/agentseal-web/agentseal-validator.tgz check ${bench.input.slice(0, 200)}`),
   ),
 ];

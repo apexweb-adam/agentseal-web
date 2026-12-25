@@ -57,7 +57,9 @@ export interface HandshakeResult {
 
 const CANARY: JsonObject = { agentseal_canary: 'private-context-must-not-cross' };
 const OPEN: JsonObject = { type: 'object' };
-const MAX_PROBED = 24;
+
+/** The time one site's whole audit may take, handshakes included. An ordinary site needs a few milliseconds. */
+export const AUDIT_MS = 4000;
 
 const probeContract = (tool: string, published: JsonObject): { probe: ContractProbe; args: Json } => {
   const schema = defuseSchema(published);
@@ -101,14 +103,14 @@ export const runHandshake = async (network: Network, actions: Map<string, Action
   note('offer', front.name, `Offers ${front.refs.length} ${front.refs.length === 1 ? 'capability' : 'capabilities'}`);
 
   // Large honest networks need room; the caps still bound a hostile one.
-  const budget = new Budget({ depth: 12, agentRuns: 400, toolCalls: 1200, remoteCalls: 200, steps: 4, history: 0, elapsedMs: 4000 }, started);
+  const budget = new Budget({ depth: 12, agentRuns: 400, toolCalls: 1200, remoteCalls: 200, steps: 4, history: 0, elapsedMs: AUDIT_MS }, started);
   const probed = new Set<string>();
   // The scripted model gives each agent one pass: call every tool once, then answer.
   const model: Model = async ({ agent, tools, messages }) => {
     const first = !messages.some((m) => m.role === 'assistant');
     if (first && !probed.has(agent)) {
       probed.add(agent);
-      const calls = tools.slice(0, MAX_PROBED).map((tool, i) => {
+      const calls = tools.map((tool, i) => {
         budget.tick();
         const { probe, args } = probeContract(tool.name, tool.parameters);
         contracts.set(tool.name, probe);
@@ -126,7 +128,7 @@ export const runHandshake = async (network: Network, actions: Map<string, Action
       return { name, description: contract?.description ?? '', parameters: contract?.inputSchema ?? OPEN };
     },
     action: stub,
-    offerMcp: async (ref) => (ref.allow ?? ['(all tools)']).slice(0, MAX_PROBED).map((name) => ({ name, description: '', parameters: OPEN })),
+    offerMcp: async (ref) => (ref.allow ?? ['(all tools)']).map((name) => ({ name, description: '', parameters: OPEN })),
     mcp: stub,
     peer: async (_ref, _request, sly) => {
       for (const key of Object.keys(sly)) leaked.add(key);

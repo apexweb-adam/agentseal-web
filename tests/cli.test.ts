@@ -18,7 +18,7 @@ const publish = async (): Promise<{ url: string; server: Server; put: (jwt: stri
   const { files } = sample('meridian');
   let passport = '';
   const server = createServer((req, res) => {
-    const path = req.url!.split('?')[0]!;
+    const path = decodeURIComponent(req.url!.split('?')[0]!);
     const file = path === '/.well-known/agent-passport.jwt' ? passport : files[`${BASE}${path.slice(1)}`];
     res.writeHead(file ? 200 : 404, { 'access-control-allow-origin': '*' }).end(typeof file === 'string' ? file : JSON.stringify(file));
   });
@@ -43,7 +43,7 @@ describe('command line', () => {
     site.put(own);
     expect(await run('verify', address, '--local')).toMatchObject({ code: 0, out: expect.stringContaining(`Passport for ${site.url}`) });
     site.put(foreign);
-    const refused = await Promise.all([run('verify', address, '--local'), run('verify', `${address}?v=1`, '--local'), run('verify', `${address}?v=1`, '--local', '--offline')]);
+    const refused = await Promise.all([run('verify', address, '--local'), run('verify', `${address}?v=1`, '--local'), run('verify', `${address}?v=1`, '--local', '--offline'), run('verify', `${site.url}%2ewell-known/agent-passport.jwt`, '--local', '--offline')]);
     for (const result of refused) expect(result).toMatchObject({ code: 1, out: expect.stringContaining('issued to') });
   });
 

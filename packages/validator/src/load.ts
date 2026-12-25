@@ -9,6 +9,8 @@ export interface LoadOptions extends GuardOptions {
   timeoutMs?: number;
 }
 
+/** The official checker stops at the same number. */
+export const MAX_NETWORKS = 20;
 const SITE_BYTES = 2 * LIMITS.bytes;
 
 export class SiteError extends Error {
@@ -127,14 +129,14 @@ export const loadSite = async (input: string, options: LoadOptions = {}): Promis
       tried.push(`${base}agent-manifest.json ${manifest.error}`);
       continue;
     }
-    const wanted = network === null ? entries : entries.filter((e) => e.name === network);
-    if (network !== null && !wanted.length) {
+    if (network !== null && !entries.some((e) => e.name === network)) {
       tried.push(`${base}agent-manifest.json lists no network named "${network}"`);
       continue;
     }
     // Files live beside the manifest that answered, which a redirect may have moved.
     const home = manifest.url.slice(0, manifest.url.lastIndexOf('/') + 1);
-    const usable = wanted.filter((e) => text(e.hocon)).slice(0, 20);
+    // Even when the address names one network, the whole site is judged, because a passport stands for the site.
+    const usable = entries.filter((e) => text(e.hocon)).slice(0, MAX_NETWORKS);
     const [links, ...files] = await Promise.all([
       loadFile('links', `${home}links.json`, options),
       ...usable.map((entry) => loadFile('network', resolveFile(text(entry.hocon), home), options)),

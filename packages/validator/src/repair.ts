@@ -1,5 +1,6 @@
 import { evaluate } from './audit.ts';
 import type { GuardOptions } from './guard.ts';
+import { SiteError } from './load.ts';
 import { isObject, type AuditReport, type Fix, type Json, type JsonObject, type SiteBundle } from './types.ts';
 
 const locate = (root: Json, path: Fix['path']): { parent: Json[] | JsonObject; key: string | number } | null => {
@@ -59,5 +60,11 @@ export const draftRepair = async (bundle: SiteBundle, report: AuditReport, guard
     const entry = isObject(drafted) ? drafted : net.entry;
     return { ...net, entry, frontMan: String(entry.front_man ?? ''), file: { ...net.file, json } };
   });
-  return { repairs, report: await evaluate({ ...bundle, manifest: { ...bundle.manifest, json: manifest }, links, networks }, guard) };
+  try {
+    return { repairs, report: await evaluate({ ...bundle, manifest: { ...bundle.manifest, json: manifest }, links, networks }, guard) };
+  } catch (error) {
+    // Files at the edge of the time limit can pass it on the second look. The audit itself still stands.
+    if (error instanceof SiteError) return null;
+    throw error;
+  }
 };

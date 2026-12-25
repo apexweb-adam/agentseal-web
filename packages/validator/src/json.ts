@@ -34,8 +34,8 @@ export const parseUntrusted = (source: string): Parsed => {
 
 export type Path = (string | number)[];
 
-/** Write a path the way a reader expects it, such as `tools[1].instructions`. */
-export const pathText = (path: Path): string => path.map((p) => (typeof p === 'number' ? `[${p}]` : `.${p}`)).join('').replace(/^\./, '');
+/** Write a path the way a reader expects it, such as `tools[1].instructions`. A hostile name can be megabytes long, so names are cut. */
+export const pathText = (path: Path): string => path.map((p) => (typeof p === 'number' ? `[${p}]` : `.${p.length > 80 ? `${p.slice(0, 80)}…` : p}`)).join('').replace(/^\./, '');
 
 /** Visit every string in a value, and every property name, with its path. */
 export const eachString = (value: Json, visit: (text: string, path: Path, isKey: boolean) => void, path: Path = []): void => {

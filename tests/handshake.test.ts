@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { Budget, BudgetError, DEFAULT_LIMITS, readActions, readNetwork, runHandshake, runNetwork, transition, type EngineEvent, type Host, type JsonObject, type Model } from '../packages/validator/src/index.ts';
-import { sample } from './helpers.ts';
+import { auditWith, sample, statusOf } from './helpers.ts';
 
 const graph = (tools: JsonObject[], front = 'a', manifest: JsonObject = {}, extra: JsonObject = {}) => readNetwork({ tools, ...extra }, { name: 'net', frontMan: front }, manifest, null);
 const agent = (name: string, tools: (string | JsonObject)[] = [], extra: JsonObject = {}): JsonObject => ({ name, function: { description: name }, instructions: `Be ${name}.`, tools, ...extra });
@@ -52,6 +52,15 @@ describe('capability handshake', () => {
     const actions = readActions({ actions: { agentTools: ['pay'], definitions: [{ name: 'pay', input_schema: { type: 'object', properties: { n: { type: 'integer', minimum: 5, maximum: 2 } }, required: ['n'] } }] } });
     const run = await runHandshake(graph([agent('a', ['website_pay'])]), actions);
     expect(run.contracts[0]!.acceptsValid).toBe(false);
+  });
+
+  it('tests the last tool of a long list like the first', async () => {
+    const report = await auditWith((s) => {
+      const names = Array.from({ length: 40 }, (_, i) => `act_${i}`);
+      s.manifest.actions = { version: 1, agentTools: names, definitions: names.map((name, i) => ({ name, effect: 'read', description: 'Reads.', input_schema: i === 39 ? { type: 'object', properties: { q: { type: 'string', enum: [5] } }, required: ['q'] } : { type: 'object' } })) };
+      s.network.tools[0].tools.push(...names.map((name) => `website_${name}`));
+    });
+    expect(statusOf(report, 'capability.contract')).toBe('fail');
   });
 
   it('sees a private field cross to a peer only when a rule names it', async () => {

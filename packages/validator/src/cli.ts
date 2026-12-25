@@ -11,7 +11,8 @@ const USAGE = `agentseal <command>
   seal <url> --key <file> [--out <file>]   Audit, then sign a passport.
   verify <file|url> [--site <url>] [--offline]
                                            Check a passport and recompute its score from the live site.
-                                           It must be for --site, or for the site it was downloaded from.
+                                           It must be for --site, or, when downloaded from a .well-known
+                                           folder, for the site that folder belongs to.
   keygen <file>                            Make an ES256 signing key, readable only by you.
 
   --local   Allow http and private addresses for the site you name. Use it on your own machine.
@@ -36,6 +37,15 @@ const download = async (url: string, fetch: ReturnType<typeof guardedFetch>): Pr
   const response = await fetch(url, { signal: AbortSignal.timeout(10_000) });
   if (!response.ok) throw new Error(`${url} answered ${response.status}`);
   return new TextDecoder().decode(await readBounded(response, 100_000));
+};
+
+/** `%2ewell-known` and `.well-known` are the same folder to a server. */
+const decodePath = (path: string): string => {
+  try {
+    return decodeURIComponent(path);
+  } catch {
+    return path;
+  }
 };
 
 const main = async (): Promise<number> => {
@@ -76,7 +86,7 @@ const main = async (): Promise<number> => {
     case 'verify': {
       const remote = /^https?:/i.test(target);
       // Whatever follows the path, a passport in a site's .well-known folder is that site's claim about itself.
-      const published = remote && /^(.*\/)\.well-known\//.exec(new URL(target).pathname)?.[1];
+      const published = remote && /^(.*\/)\.well-known\//i.exec(decodePath(new URL(target).pathname))?.[1];
       const site = values.site ? siteFolder(normalizeInput(values.site)) : published ? new URL(published, target).href : undefined;
       const jwt = remote ? await download(target, optionsFor(target).fetch) : await readFile(target, 'utf8');
       const signed = await verifySignature(jwt);

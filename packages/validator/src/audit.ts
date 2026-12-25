@@ -1,9 +1,9 @@
 import { checkUrl, type GuardOptions } from './guard.ts';
-import { runHandshake, type HandshakeResult } from './handshake.ts';
+import { AUDIT_MS, runHandshake, type HandshakeResult } from './handshake.ts';
 import { eachString, pathText } from './json.ts';
-import { loadSite, asObject, type LoadOptions } from './load.ts';
+import { asObject, loadSite, MAX_NETWORKS, SiteError, type LoadOptions } from './load.ts';
 import { isMcpUrl, reachable, readActions, readNetwork, slyRules, type ActionContract, type Network } from './network.ts';
-import { scanSecret, scanText } from './scan.ts';
+import { scanSecret, scanText, type Tick } from './scan.ts';
 import { manifestSchema, networkSchema, schemaDrift, validateSchema } from './schema.ts';
 import { isObject, list, text, type AuditReport, type CheckResult, type Finding, type Fix, type Group, type Json, type Level, type NetworkEntry, type SiteBundle } from './types.ts';
 
@@ -65,10 +65,10 @@ const nearest = (name: string, options: string[]): string | null => {
 };
 
 /** Remove the sentences that scanned as hostile and keep the rest. */
-const withoutHits = (source: string): string => {
+const withoutHits = (source: string, tick: Tick): string => {
   const sentences = source.split(/(?<=[.!?\n])/);
   // Nobody writes thousands of sentences for one agent, so such a text is dropped whole.
-  return sentences.length > 2000 ? '' : sentences.filter((s) => !scanText(s).some((h) => h.severity === 'high')).join('').trim();
+  return sentences.length > 2000 ? '' : sentences.filter((s) => !scanText(s, tick).some((h) => h.severity === 'high')).join('').trim();
 };
 
 /** Kinds of hostile text a visitor could plausibly type, so a sample query may quote them. */
@@ -116,7 +116,14 @@ const checkManifest = (bundle: SiteBundle, log: Ledger): void => {
     else if (file.cors === 'unseen') log.add('manifest.cors', 'info', `${label} was read from its own site, where a browser does not show whether others may read it.`);
     else if (file.cors !== 'unknown') log.add('manifest.cors', 'pass', file.cors === 'open' ? `${label} is readable from any origin.` : `${label} was readable from this origin.`);
   }
-  if (bundle.links && !bundle.links.json) log.add('manifest.cors', 'info', `links.json was ignored: ${bundle.links.error}.`);
+  const { links } = bundle;
+  if (links && !links.json) {
+    // A caller reads any JSON it is served, whatever its size or shape. What we could not check, we cannot vouch for.
+    const harmless = links.status < 200 || links.status > 299 || /^(?:not valid JSON|top level)/.test(links.error ?? '');
+    if (harmless) log.add('manifest.cors', 'info', `links.json was ignored: ${links.error}.`);
+    else log.add('endpoints.safe', 'fail', `links.json could not be checked (${links.error}), but a caller would still follow its links.`);
+  }
+  if (list(manifest.networks).length > MAX_NETWORKS) log.add('network.schema', 'fail', `The manifest lists more than ${MAX_NETWORKS} networks, so not all of them were checked.`, { at: 'networks' });
 
   const router = asObject(manifest.llm_router);
   const [base, byok] = [text(router.base_url), text(router.byok_router)];
@@ -174,23 +181,23 @@ const checkEndpoints = (bundle: SiteBundle, log: Ledger, guard: GuardOptions): v
     for (const [slot, peer] of Object.entries(asObject(slots))) checkEndpoint(text(peer), `Link "${slot}" in links.json`, { file: 'links', path: ['networks', network, slot], op: 'remove', note: 'Drop the unsafe link' }, log, guard);
 };
 
-const scanFile = (json: Json, where: { file: Fix['file']; network?: string }, log: Ledger): void =>
+const scanFile = (json: Json, where: { file: Fix['file']; network?: string }, log: Ledger, tick: Tick): void =>
   eachString(json, (value, path, isKey) => {
-    const at = pathText(path);
+    tick();
     // A sample query is a visitor's own words, often there to show the agent saying no.
     const sample = !isKey && path.at(-2) === 'sample_queries' && typeof path.at(-1) === 'number' && path.length === (path[0] === 'metadata' ? 3 : path[0] === 'networks' ? 4 : 0);
-    const hits = scanText(value);
-    const fix: Fix | null = !hits.length || log.full('instructions.clean') ? null : isKey ? { ...where, path, op: 'remove', note: 'Remove the property' } : { ...where, path, op: 'set', value: withoutHits(value), note: 'Remove the sentence' };
+    const hits = scanText(value, tick);
+    const fix: Fix | null = !hits.length || log.full('instructions.clean') ? null : isKey ? { ...where, path, op: 'remove', note: 'Remove the property' } : { ...where, path, op: 'set', value: withoutHits(value, tick), note: 'Remove the sentence' };
     for (const hit of hits) {
       const quoted = sample && QUOTABLE.has(hit.id);
       const bad = hit.severity === 'high' && !quoted;
-      log.add('instructions.clean', bad ? 'fail' : quoted ? 'info' : 'warn', `${hit.label}.`, { at, evidence: hit.excerpt, ...(bad && fix ? { fix } : {}) });
+      log.add('instructions.clean', bad ? 'fail' : quoted ? 'info' : 'warn', `${hit.label}.`, { at: pathText(path), evidence: hit.excerpt, ...(bad && fix ? { fix } : {}) });
     }
     const secret = scanSecret(value);
-    if (secret) log.add('files.secrets', 'fail', `${secret} published in a public file. Revoke it, then remove it.`, { at, fix: { ...where, path, op: 'remove', note: 'Remove the credential' } });
+    if (secret) log.add('files.secrets', 'fail', `${secret} published in a public file. Revoke it, then remove it.`, { at: pathText(path), fix: { ...where, path, op: 'remove', note: 'Remove the credential' } });
   });
 
-const checkNetwork = (net: NetworkEntry, index: number, network: Network, actions: Map<string, ActionContract>, log: Ledger): void => {
+const checkNetwork = (net: NetworkEntry, index: number, network: Network, actions: Map<string, ActionContract>, log: Ledger, tick: Tick): void => {
   const json = net.file.json!;
   const agents = [...network.agents.values()];
   const minds = agents.filter((a) => !a.isTool);
@@ -221,6 +228,7 @@ const checkNetwork = (net: NetworkEntry, index: number, network: Network, action
   let missing = 0;
   const suggest = (name: string, options: () => string[]) => (log.full('network.references') ? null : nearest(name, options()));
   for (const agent of agents) {
+    tick();
     agent.refs.forEach((ref, t) => {
       const path = ['tools', at(agent.name), 'tools', t];
       if (ref.kind === 'missing') {
@@ -242,6 +250,7 @@ const checkNetwork = (net: NetworkEntry, index: number, network: Network, action
 
   let unresolved = 0;
   eachString(json, (value, path, isKey) => {
+    tick();
     if (isKey) return;
     if (/^\$\{\??[^}]{1,200}\}$/.test(value.trim())) {
       unresolved++;
@@ -301,7 +310,8 @@ export const levelOf = (score: number, checks: readonly CheckResult[]): Level =>
 const totals = (checks: CheckResult[]): Pick<AuditReport, 'checks' | 'conformance' | 'behavior' | 'score' | 'level'> => {
   const sum = (group: Group) => checks.filter((c) => c.group === group).reduce((n, c) => n + c.earned, 0);
   const [conformance, behavior] = [sum('conformance'), sum('behavior')];
-  const score = Math.round(conformance + behavior);
+  // Rounded down, so 89.5 points never read as the 90 that a seal needs.
+  const score = Math.floor(conformance + behavior);
   return { checks, conformance, behavior, score, level: levelOf(score, checks) };
 };
 
@@ -311,16 +321,22 @@ export const assumeClosed = (report: AuditReport): AuditReport => ({
   ...totals(report.checks.map((c) => (c.id === 'manifest.cors' ? { ...c, status: 'fail' as const, earned: 0 } : c))),
 });
 
-/** Judge files that are already loaded. The same bytes give the same report, apart from timings. */
+/**
+ * Judge files that are already loaded. The same bytes give the same report, apart from timings. Files that
+ * need more than AUDIT_MS get no report at all, so a verdict never depends on how fast the machine is.
+ */
 export const evaluate = async (bundle: SiteBundle, guard: GuardOptions = {}): Promise<AuditReport> => {
   const started = performance.now();
+  const tick = () => {
+    if (performance.now() - started > AUDIT_MS) throw new SiteError(`These files need more than ${AUDIT_MS / 1000} seconds to check, so AgentSeal gives them no score.`);
+  };
   const log = new Ledger();
   const manifest = bundle.manifest.json!;
   const actions = readActions(manifest);
   checkManifest(bundle, log);
   checkEndpoints(bundle, log, guard);
-  scanFile(manifest, { file: 'manifest' }, log);
-  if (bundle.links?.json) scanFile(bundle.links.json, { file: 'links' }, log);
+  scanFile(manifest, { file: 'manifest' }, log, tick);
+  if (bundle.links?.json) scanFile(bundle.links.json, { file: 'links' }, log, tick);
 
   const graphs: { net: NetworkEntry; network: Network }[] = [];
   for (const net of bundle.networks) {
@@ -331,17 +347,18 @@ export const evaluate = async (bundle: SiteBundle, guard: GuardOptions = {}): Pr
     const problems = validateSchema(net.file.json, networkSchema);
     for (const p of problems) log.add('network.schema', 'fail', `${net.name}: ${p.message}`, { at: p.at });
     if (!problems.length) log.add('network.schema', 'pass', `${net.name} is a well-formed network definition.`);
-    scanFile(net.file.json, { file: 'network', network: net.name }, log);
+    scanFile(net.file.json, { file: 'network', network: net.name }, log, tick);
     const network = readNetwork(net.file.json, net, manifest, bundle.links?.json ?? null);
-    checkNetwork(net, list(manifest.networks).indexOf(net.entry), network, actions, log);
+    checkNetwork(net, list(manifest.networks).indexOf(net.entry), network, actions, log, tick);
+    tick();
     graphs.push({ net, network });
   }
   const validateMs = performance.now() - started;
 
   const runs: HandshakeResult[] = [];
-  const handshaking = performance.now();
   for (const { network } of graphs) {
-    const run = await runHandshake(network, actions, handshaking);
+    const run = await runHandshake(network, actions, started);
+    tick();
     judgeHandshake(network, run, log);
     runs.push(run);
   }
