@@ -89,6 +89,18 @@
         "website_quote_shipping",
         "website_place_order"
       ]
+    },
+    {
+      "name": "website_search_catalog",
+      "toolbox": "website_search_catalog"
+    },
+    {
+      "name": "website_quote_shipping",
+      "toolbox": "website_quote_shipping"
+    },
+    {
+      "name": "website_place_order",
+      "toolbox": "website_place_order"
     }
   ]
 }

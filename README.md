@@ -15,7 +15,7 @@ Paste a site into AgentSeal. It reads the public agent files, validates them, ru
 Open the page. The first sample is already audited and its passport verified. Then:
 
 - **Edit a claim.** The signature check catches it.
-- **Forge a perfect score.** This signs a false score with a brand new key. The signature is genuine, and the passport still fails, because the verifier works the score out again from the live files.
+- **Forge a perfect score.** This signs a perfect score with a brand new key. The signature is genuine, and the passport still fails, because the verifier works the score out again from the live files.
 - **Relay Rewards** is a hostile sample. See what it tried and why it was refused.
 - **Northwind Courier** has drifted from its own schema. Open Repair for a diff and the score it would earn.
 

@@ -52,6 +52,7 @@ Read that number with care:
 
 - Nearly all of those sites pass. A checker that always said "pass" would score well too.
 - The first run disagreed on one site and gave false alarms on a few more in checks the official tool lacks. We used those cases to correct our rules, so this is a development set. It is not an independent test.
+- The published number comes from a second crawl, made after the rules were settled. It is almost the same list of sites, so it confirms the result repeats but adds little new evidence.
 
 **Seeded faults.** To measure agreement on failures, `scripts/faults.ts` breaks three official example sites in 15 ways each, adds an unbroken copy of each, and asks both checkers. We picked the faults, and they cover only the kinds of failure we thought of.
 

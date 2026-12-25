@@ -10,7 +10,7 @@ const MAX_TEXT = 40_000;
 
 const findings = (report: AuditReport): Node[] => {
   const order = { fail: 0, warn: 1, skip: 2, info: 3, pass: 4 };
-  const sorted = [...report.checks].sort((a, b) => order[a.status] - order[b.status]);
+  const sorted = [...report.checks].sort((a, b) => order[a.status] - order[b.status] || (a.status === 'fail' ? Number(b.critical) - Number(a.critical) || b.weight - a.weight : 0));
   return [
     h('ul', { class: 'checks' }, ...sorted.map((check) => {
       const quiet = check.status === 'pass' || check.status === 'info';
@@ -59,7 +59,7 @@ const repairs = (bench: Bench): Node[] => {
       h('pre', { class: 'diff', tabindex: 0 }, ...diffLines(JSON.stringify(before, null, 2), JSON.stringify(after, null, 2)).slice(0, 600).map((l) => h('span', { class: l.kind }, `${{ same: '  ', cut: '- ', add: '+ ', gap: '  ' }[l.kind]}${l.text}\n`))),
     );
   return [
-    h('p', { class: 'lead' }, 'With these edits the site would score ', h('strong', {}, `${repair.report.score}/100`), `, up from ${report!.score}. This is a draft. The site has to publish it before AgentSeal will sign anything.`),
+    h('p', { class: 'lead' }, 'With these edits the site would score ', h('strong', {}, `${repair.report.score}/100`), `, up from ${report!.score}. This is a draft. It counts once the site publishes it.`),
     ...repair.repairs.map(show),
   ];
 };
@@ -118,7 +118,7 @@ export class Evidence {
     panel.setAttribute('aria-labelledby', `tab-${tab}`);
     const { report } = bench;
     const open = report?.checks.filter((c) => c.status === 'fail' || c.status === 'warn').length ?? 0;
-    $('count-findings').textContent = report ? String(open) : '';
+    $('count-findings').textContent = open ? String(open) : '';
     $('count-repair').textContent = bench.repair ? String(bench.repair.repairs.length) : '';
     if (bench.phase === 'error') panel.replaceChildren(...failure(bench));
     else if (!report) panel.replaceChildren(h('p', { class: 'muted' }, bench.phase === 'busy' ? 'Reading the agent files.' : 'Audit a site to see its evidence here.'));

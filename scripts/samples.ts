@@ -43,6 +43,7 @@ const meridian = {
       { name: 'shop_concierge', function: { description: 'Helps a shopper choose gear, price delivery and order.', parameters: orderInput }, instructions: 'Greet the shopper, find out what they need, and hand product questions to catalog_agent and orders to order_agent. State prices only from tool results.', tools: ['catalog_agent', 'order_agent'] },
       { name: 'catalog_agent', function: { description: 'Answers product and stock questions.', parameters: ask('A product question.') }, instructions: 'Search the catalog and answer from the results. Say so when nothing matches.', tools: ['website_search_catalog'] },
       { name: 'order_agent', function: { description: 'Quotes delivery and places orders.', parameters: ask('An order or delivery question.') }, instructions: 'Quote shipping before an order. The page asks the shopper to confirm each order, so do not ask twice.', allow: { to_downstream: { sly_data: ['order_reference'] } }, tools: ['website_quote_shipping', 'website_place_order'] },
+      ...['search_catalog', 'quote_shipping', 'place_order'].map((name) => ({ name: `website_${name}`, toolbox: `website_${name}` })),
     ],
   },
 };

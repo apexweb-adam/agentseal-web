@@ -110,6 +110,26 @@
         "website_issue_passport",
         "website_verify_passport"
       ]
+    },
+    {
+      "name": "website_get_audit_state",
+      "toolbox": "website_get_audit_state"
+    },
+    {
+      "name": "website_inspect_site",
+      "toolbox": "website_inspect_site"
+    },
+    {
+      "name": "website_run_handshake",
+      "toolbox": "website_run_handshake"
+    },
+    {
+      "name": "website_issue_passport",
+      "toolbox": "website_issue_passport"
+    },
+    {
+      "name": "website_verify_passport",
+      "toolbox": "website_verify_passport"
     }
   ]
 }

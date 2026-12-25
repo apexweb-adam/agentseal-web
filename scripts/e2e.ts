@@ -84,6 +84,8 @@ const journey = async (browser: Browser, width: number): Promise<void> => {
   assert.equal(await page.locator('#passport-actions').isVisible(), false, 'a refused site must not offer a passport');
   for (const tab of ['handshake', 'files', 'findings']) await page.click(`#tab-${tab}`);
   await page.locator('.evidence q').first().waitFor();
+  const covered = await page.evaluate(() => [...document.querySelectorAll('#evidence-panel li')].filter((li) => getComputedStyle(li).position !== 'static').length);
+  assert.equal(covered, 0, 'a finding left the list');
   await page.screenshot({ path: join(shots, `${width}-relay.png`) });
 
   // An address inside a private network is refused without a request.

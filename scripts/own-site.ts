@@ -42,6 +42,8 @@ const network = {
       instructions: `To issue, call website_issue_passport, then website_verify_passport. To verify, call only website_verify_passport. The page asks the visitor before it signs, so do not ask again. A refused site gets no passport: say which finding blocks it. ${FACTS}`,
       tools: ['website_issue_passport', 'website_verify_passport'],
     },
+    // The reference runtime resolves a site action through a toolbox entry, so other sites can load this network too.
+    ...ACTION_CONTRACTS.map(({ name }) => ({ name: `website_${name}`, toolbox: `website_${name}` })),
   ],
 };
 

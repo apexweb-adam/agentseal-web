@@ -12,14 +12,23 @@ const ROUTERS: Record<string, { baseUrl: string; model: string }> = {
   openrouter: { baseUrl: 'https://openrouter.ai/api/v1', model: 'openai/gpt-4.1-mini' },
 };
 
-const traceLine = (event: EngineEvent): Node | null => {
-  const line = (kind: string, ...parts: (string | Node)[]) => h('li', { class: kind, '--depth': Math.min(event.depth - 1, 5) }, ...parts);
-  switch (event.type) {
-    case 'agent': return line('agent', event.agent);
-    case 'call': return line('call', `${event.kind} `, h('b', {}, event.tool));
-    case 'result': return line(event.status === 'succeeded' ? 'ok' : 'bad', `${event.status}`, event.status === 'succeeded' ? '' : `: ${event.detail.slice(0, 160)}`);
-    default: return null;
-  }
+/** Writes a turn's trace. Each call gets one line, and its outcome joins that line when it arrives. */
+const tracer = (trace: HTMLElement) => {
+  const open: (HTMLElement | null)[] = [];
+  const line = (kind: string, depth: number, ...parts: (string | Node)[]) => {
+    const item = h('li', { class: kind, '--depth': Math.min(depth - 1, 5) }, ...parts);
+    trace.append(item);
+    return item;
+  };
+  return (event: EngineEvent): void => {
+    if (event.type === 'agent') line('agent', event.depth, event.agent);
+    // An agent call is followed at once by the agent's own line, so it needs none here.
+    if (event.type === 'call') open.push(event.kind === 'agent' ? null : line('call', event.depth, h('b', {}, event.tool), ' '));
+    if (event.type !== 'result') return;
+    const call = open.pop();
+    if (event.status !== 'succeeded') (call ?? line('bad', event.depth)).append(h('i', { class: 'bad' }, `${event.status}: ${event.detail.slice(0, 160)}`));
+    else call?.append(h('i', {}, 'succeeded'));
+  };
 };
 
 /** The chat where AgentSeal's own published agents run, offline by default or on the visitor's model. */
@@ -55,6 +64,7 @@ export const startDesk = (studio: Studio): void => {
     send.disabled = true;
     input.value = '';
     const trace = h('ol', { class: 'trace', 'aria-label': 'Agent trace' });
+    const write = tracer(trace);
     const answer = h('p', { class: 'answer' }, 'Working');
     log.append(h('article', { class: 'turn' }, h('p', { class: 'asked' }, request), trace, answer));
     log.scrollTop = log.scrollHeight;
@@ -63,8 +73,7 @@ export const startDesk = (studio: Studio): void => {
       const reply = await (await runtime).send(request, router ? openAiModel(router) : offlinePlanner, {
         signal: AbortSignal.timeout(180_000),
         onEvent: (event) => {
-          const line = traceLine(event);
-          if (line) trace.append(line);
+          write(event);
           if (event.type === 'text' && event.depth === 1) answer.textContent = streamed += event.delta;
           if (event.type === 'call' && event.depth === 1) streamed = '';
           log.scrollTop = log.scrollHeight;

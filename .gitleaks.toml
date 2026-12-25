@@ -1,0 +1,6 @@
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "AgentSeal's own passport. It is a public credential, signed by a key that was discarded after the build."
+paths = ['''dist/\.well-known/agent-passport\.jwt$''']

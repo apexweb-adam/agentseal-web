@@ -10,7 +10,7 @@ import { rosettePaths } from '../ui/rosette.ts';
 
 const STUDIO = 'https://apexweb-adam.github.io/agentseal-web/';
 const CSS = `
-:host { display: inline-block; font: 500 13px/1.25 "Instrument Sans", ui-sans-serif, system-ui, sans-serif; vertical-align: middle; }
+:host { display: inline-block; font: 500 13px/1.25 "Instrument Sans Variable", "Instrument Sans", ui-sans-serif, system-ui, sans-serif; vertical-align: middle; }
 :host([hidden]) { display: none; }
 a { --tone: #0b6b57; display: inline-grid; grid-template-columns: 34px auto; align-items: center; gap: 9px; padding: 6px 14px 6px 7px; border: 1px solid #c9d2dc; border-radius: 6px; background: #fff; color: #101b2d; text-decoration: none; }
 a:hover { border-color: var(--tone); }

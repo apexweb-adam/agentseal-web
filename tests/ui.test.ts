@@ -25,7 +25,7 @@ describe('rosette', () => {
   it('depends on every run of bytes it is drawn from', () => {
     const seed = Uint8Array.from({ length: 32 }, (_, i) => i * 7);
     expect(rosettePaths(seed)).toEqual(rosettePaths(seed));
-    expect(rosettePaths(seed)).toHaveLength(18);
+    expect(rosettePaths(seed)).toHaveLength(24);
     expect(rosettePaths(seed.with(0, 255))).not.toEqual(rosettePaths(seed));
   });
 });

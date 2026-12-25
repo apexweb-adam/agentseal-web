@@ -11,7 +11,7 @@
 <link rel="stylesheet" href="/src/styles.css">
 </head>
 <body>
-<a class="skip" href="#studio">Skip to the studio</a>
+<a class="skip-link" href="#studio">Skip to the studio</a>
 <header class="bar">
   <a class="mark" href="./" aria-label="AgentSeal home"><svg viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="16" r="14.5"/><path d="M16 4.5c4 5 7.500 7.500 11.500 11.500-4 4-7.500 6.500-11.500 11.500-4-5-7.500-7.500-11.500-11.500C8.500 12 12 9.500 16 4.500z"/><path d="M11 16.300l3.400 3.300 6.800-7"/></svg>AgentSeal</a>
   <nav aria-label="Sections"><a href="#desk">Agent desk</a><a href="#tools">Badge and CLI</a><a href="#evidence">Evidence</a><a href="https://github.com/apexweb-adam/agentseal-web" rel="noopener">Source</a></nav>
@@ -63,10 +63,9 @@
     <div id="passport-actions" hidden>
       <button type="button" class="primary" id="verify">Verify</button>
       <button type="button" id="edit">Edit a claim</button>
-      <button type="button" id="forge">Forge a perfect score</button>
+      <button type="button" id="forge">Forge a score</button>
       <button type="button" id="restore" hidden>Restore the original</button>
-      <button type="button" class="quiet" id="copy-jwt">Copy</button>
-      <button type="button" class="quiet" id="download-jwt">Download</button>
+      <p><button type="button" class="quiet" id="copy-jwt">Copy</button><button type="button" class="quiet" id="download-jwt">Download</button></p>
     </div>
     <div id="verdict" aria-live="polite"></div>
   </aside>

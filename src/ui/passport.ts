@@ -17,10 +17,7 @@ export class PassportView {
   private jwt: string | null = null;
   private draw = 0;
 
-  private readonly studio: Studio;
-
   constructor(studio: Studio) {
-    this.studio = studio;
     const act = (id: string, work: () => Promise<unknown>) => $<HTMLButtonElement>(id).addEventListener('click', async (event) => {
       const button = event.currentTarget as HTMLButtonElement;
       button.disabled = true;
@@ -68,7 +65,8 @@ export class PassportView {
       box.replaceChildren(h('p', { class: 'muted' }, 'Verifying: checking the signature, then working the score out again.'));
       return;
     }
-    const preface = { edited: 'One claim was edited after signing.', forged: 'Someone signed a perfect score with their own key.' };
+    const claimed = decodePassport(passport.jwt).claims.credentialSubject as JsonObject;
+    const preface = { edited: 'One claim was edited after signing.', forged: `A forger gave ${new URL(text(claimed.id)).pathname.split('/').filter(Boolean).at(-1) ?? 'this site'} a perfect score and signed it with a key of their own.` };
     box.replaceChildren(
       passport.altered ? h('p', { class: 'preface' }, preface[passport.altered]) : '',
       h('p', { class: `verdict ${verification.verdict}` }, VERDICTS[verification.verdict]),
@@ -93,16 +91,16 @@ export class PassportView {
     const subject = claims.credentialSubject as JsonObject;
     const seed = b64url.decode((await sha256(new TextEncoder().encode(jwt))).slice('sha256-'.length));
     if (turn !== this.draw) return;
-    $('rosette').replaceChildren(...rosettePaths(seed).map((d, i) => svg('path', { d, pathLength: 1, class: i < 9 ? 'inner' : 'outer', '--i': i })));
+    $('rosette').replaceChildren(...rosettePaths(seed).map((d, i) => svg('path', { d, pathLength: 1, class: i < 12 ? 'inner' : 'outer', '--i': i })));
     $('seal-score').textContent = String(subject.score);
     $('seal-level').textContent = text(subject.level);
     const url = new URL(text(subject.id));
     $('passport-fields').replaceChildren(
       h('dt', {}, 'Site'), h('dd', {}, url.host + url.pathname.replace(/\/$/, '')),
-      h('dt', {}, 'Issuer key'), h('dd', {}, `${text(claims.issuer).slice(-14)} (this ${this.studio.bench.passport?.altered === 'forged' ? 'forger' : 'browser'})`),
+      h('dt', {}, 'Issuer key'), h('dd', {}, `…${text(claims.issuer).slice(-10)}`),
       h('dt', {}, 'Valid until'), h('dd', {}, text(claims.validUntil).slice(0, 10)),
     );
     const day = text(claims.validUntil).slice(2, 10).replaceAll('-', '');
-    $('mrz').textContent = `${pad(`P<AGENTSEAL<<${mrzText(url.host + url.pathname)}`)}\n${pad(`${mrzText(text(claims.id).slice(9, 22))}<${day}<${subject.score}`)}`;
+    $('mrz').textContent = `${pad(`P<AGENTSEAL<<${mrzText([...url.pathname.split('/').reverse(), url.host].join(' '))}`)}\n${pad(`${mrzText(text(claims.id).slice(9, 22))}<${day}<${subject.score}`)}`;
   }
 }
