@@ -7,7 +7,7 @@ export type Level = 'sealed' | 'provisional' | 'refused';
 
 /** A concrete edit that would clear a finding, addressed by JSON path segments. */
 export interface Fix {
-  file: 'manifest' | 'network';
+  file: 'manifest' | 'network' | 'links';
   network?: string;
   path: (string | number)[];
   op: 'set' | 'remove';
@@ -46,8 +46,11 @@ export interface LoadedFile {
   json: JsonObject | null;
   digest: string;
   ms: number;
-  /** `open`: any origin may read it. `reader`: this origin could. `closed`: no header was sent. */
-  cors: 'open' | 'reader' | 'closed' | 'unknown';
+  /**
+   * `open`: any origin may read it. `reader`: this origin could. `closed`: other sites cannot.
+   * `unseen`: read from the site's own page, where a browser asks for no permission. `unknown`: not read.
+   */
+  cors: 'open' | 'reader' | 'closed' | 'unseen' | 'unknown';
   error?: string;
 }
 
@@ -82,6 +85,10 @@ export interface AuditReport {
   checks: CheckResult[];
   networks: { name: string; frontAgent: string; digest: string; agents: string[]; capabilities: string[] }[];
   manifestDigest: string;
+  /** null when the site publishes no usable links.json. */
+  linksDigest: string | null;
+  /** True when the audit ran on the site's own page, so the cross-origin header could not be judged. */
+  corsUnseen: boolean;
   transcript: import('./handshake.ts').HandshakeStep[];
   timings: Timings;
 }

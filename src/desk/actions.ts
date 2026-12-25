@@ -1,24 +1,8 @@
-import { scanText, visible, type AuditReport, type Json, type JsonObject } from '../../packages/validator/src/index.ts';
+import type { AuditReport, Json, JsonObject } from '../../packages/validator/src/index.ts';
 import { Refusal, type SiteAction, type Visitor } from '../runtime/agent-runtime.ts';
 import { SAMPLES, Studio } from '../studio.ts';
 import { ACTION_CONTRACTS, type ActionName } from './contracts.ts';
-
-/** The audited site chose these words, so hostile ones never reach our own model. */
-const safe = (value: string): string => (scanText(value).length ? '[text withheld: it tries to steer a model]' : visible(value).slice(0, 300));
-
-export const summarize = (report: AuditReport): JsonObject => ({
-  site: report.site,
-  level: report.level,
-  score: report.score,
-  conformance: `${report.conformance}/60`,
-  behavior: `${report.behavior}/40`,
-  networks: report.networks.map((n) => ({ name: safe(n.name), front_agent: safe(n.frontAgent), agents: n.agents.length })),
-  findings: report.checks
-    .filter((c) => c.status === 'fail' || c.status === 'warn')
-    .sort((a, b) => Number(b.critical) - Number(a.critical) || b.weight - a.weight)
-    .slice(0, 10)
-    .map((c) => ({ check: c.id, status: c.status, refuses_site: c.critical && c.status === 'fail', message: safe(c.findings[0]!.message), at: safe(c.findings[0]!.at ?? '') })),
-});
+import { safe, summarize } from './summary.ts';
 
 const needReport = (studio: Studio): AuditReport => {
   if (!studio.bench.report) throw new Refusal('No site is on the bench. Inspect one first.');

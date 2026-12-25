@@ -53,7 +53,7 @@ Machine: ${machine.cpu}, ${machine.threads} threads, Node ${machine.node}, ${mac
 
 ## Latency in the browser
 ${browser ? `
-The live page, first visit to a verified passport, measured by \`npm run e2e\` in headless Chromium ${browser.version}. Files came from a local server, so real network time is extra.
+The live page, first visit to a verified passport, measured in headless Chromium ${browser.version}. Files came from disk, so real network time is extra.
 
 | Step | Time |
 | --- | ---: |

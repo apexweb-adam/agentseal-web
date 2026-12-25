@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { auditSite, b64url, createIssuer, decodePassport, issuePassport, verifyPassport, verifySignature, type JsonObject } from '../packages/validator/src/index.ts';
-import { BASE, sample, serveFiles } from './helpers.ts';
+import { auditSite, b64url, createIssuer, decodePassport, evaluate, issuePassport, subjectOf, verifyPassport, verifySignature, type JsonObject } from '../packages/validator/src/index.ts';
+import { auditWith, BASE, sample, serveFiles, statusOf, type Any } from './helpers.ts';
 
 const issue = async (name: 'meridian' | 'northwind' = 'meridian', now?: Date) => {
   const site = serveFiles(sample(name).files);
@@ -76,6 +76,73 @@ describe('Agent Passport', () => {
   it('is never issued to a refused site', async () => {
     const { report } = await auditSite(BASE, serveFiles(sample('relay').files));
     await expect(issuePassport(report, await createIssuer())).rejects.toThrow(/refused/);
+  });
+
+  /** Sign any claims with a genuine key, as a stranger's tool would. */
+  const signRaw = async (claims: JsonObject, header: JsonObject = {}) => {
+    const { did, privateKey } = await createIssuer();
+    const body = `${encode({ alg: 'ES256', typ: 'vc+jwt', cty: 'vc', kid: `${did}#0`, ...header })}.${encode({ ...claims, issuer: did })}`;
+    return `${body}.${b64url.encode(new Uint8Array(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, privateKey, new TextEncoder().encode(body))))}`;
+  };
+
+  it('never holds for a refused site, even when it reports the refusal honestly', async () => {
+    const { claims } = await issue();
+    const site = serveFiles(sample('relay').files);
+    const { report } = await auditSite(BASE, site);
+    const jwt = await signRaw({ ...claims, credentialSubject: subjectOf(report) });
+    for (const result of [await verifyPassport(jwt, site), await verifySignature(jwt)]) expect(result.verdict).toBe('invalid');
+  });
+
+  it('refuses a signed token that is not an Agent Passport credential', async () => {
+    const { claims } = await issue();
+    expect((await verifySignature(await signRaw(claims))).verdict).toBe('valid');
+    for (const change of [{ '@context': ['https://example.com/x'] }, { type: ['VerifiableCredential'] }]) expect((await verifySignature(await signRaw({ ...claims, ...change }))).verdict).toBe('invalid');
+    expect((await verifySignature(await signRaw(claims, { cty: 'JWT' }))).verdict).toBe('invalid');
+  });
+
+  it('holds whatever order another tool writes its properties in', async () => {
+    const { claims, site } = await issue();
+    const reversed = (v: unknown): unknown => (Array.isArray(v) ? v.map(reversed) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).reverse().map(([k, x]) => [k, reversed(x)])) : v);
+    expect((await verifyPassport(await signRaw(reversed(claims) as JsonObject), site)).verdict).toBe('valid');
+  });
+
+  it('goes stale when links.json changes, appears or disappears', async () => {
+    const { jwt } = await issue();
+    const { files } = sample('meridian');
+    const { [`${BASE}links.json`]: _, ...without } = files;
+    expect((await verifyPassport(jwt, serveFiles({ ...files, [`${BASE}links.json`]: { networks: { other: { x: 'https://other.example/net' } } } }))).verdict).toBe('stale');
+    expect((await verifyPassport(jwt, serveFiles(without))).verdict).toBe('stale');
+  });
+
+  it('pins each file when two networks share a name', async () => {
+    const site = sample('meridian');
+    site.manifest.networks.push({ ...site.manifest.networks[0], hocon: './second.json' });
+    site.files[`${BASE}second.json`] = structuredClone(site.network);
+    const { report } = await auditSite(BASE, serveFiles(site.files));
+    const { jwt } = await issuePassport(report, await createIssuer());
+    (site.files[`${BASE}second.json`] as Any).max_steps = 3;
+    expect((await verifyPassport(jwt, serveFiles(site.files))).verdict).toBe('stale');
+  });
+
+  it('holds on the site\'s own page, where a browser hides the cross-origin header', async () => {
+    const unseen = async (headers: Record<string, string>) => {
+      const site = serveFiles(sample('meridian').files, headers);
+      const { report, bundle } = await auditSite(BASE, site);
+      const { jwt } = await issuePassport(report, await createIssuer());
+      for (const file of [bundle.manifest, ...bundle.networks.map((n) => n.file)]) file.cors = 'unseen';
+      return { report, own: await evaluate(bundle), jwt, site };
+    };
+    for (const headers of [{ 'access-control-allow-origin': '*' }, {}] as Record<string, string>[]) {
+      const { jwt, own, report } = await unseen(headers);
+      expect((await verifyPassport(jwt, { audit: async () => own })).verdict).toBe('valid');
+      const { jwt: inflated } = await issuePassport({ ...report, score: report.score - 1 }, await createIssuer());
+      expect((await verifyPassport(inflated, { audit: async () => own })).verdict).toBe('invalid');
+    }
+  });
+
+  it('counts a cross-origin header only when it admits the caller', async () => {
+    for (const [value, status] of [['*', 'pass'], ['https://caller.example', 'pass'], ['https://someone-else.example', 'fail']] as const)
+      expect(statusOf(await auditWith(() => {}, { 'access-control-allow-origin': value }), 'manifest.cors')).toBe(status);
   });
 
   it('keeps its private key out of reach', async () => {

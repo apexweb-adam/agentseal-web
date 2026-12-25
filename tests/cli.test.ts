@@ -1,0 +1,61 @@
+import { execFile } from 'node:child_process';
+import { mkdtemp, writeFile } from 'node:fs/promises';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { auditSite, createIssuer, issuePassport } from '../packages/validator/src/index.ts';
+import { BASE, sample, serveFiles } from './helpers.ts';
+
+const CLI = join(import.meta.dirname, '../packages/validator/src/cli.ts');
+const run = (...args: string[]) => new Promise<{ code: number; out: string }>((resolve) => {
+  execFile(process.execPath, [CLI, ...args], (error, stdout, stderr) => resolve({ code: error ? Number(error.code) : 0, out: stdout + stderr }));
+});
+
+/** The conformant sample on this machine, with its passport, or with somebody else's. */
+const publish = async (): Promise<{ url: string; server: Server; put: (jwt: string) => void }> => {
+  const { files } = sample('meridian');
+  let passport = '';
+  const server = createServer((req, res) => {
+    const file = req.url === '/.well-known/agent-passport.jwt' ? passport : files[`${BASE}${req.url!.slice(1)}`];
+    res.writeHead(file ? 200 : 404, { 'access-control-allow-origin': '*' }).end(typeof file === 'string' ? file : JSON.stringify(file));
+  });
+  await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+  return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/`, server, put: (jwt) => { passport = jwt; } };
+};
+
+describe('command line', () => {
+  let site: Awaited<ReturnType<typeof publish>>;
+  let own: string;
+  let foreign: string;
+  beforeAll(async () => {
+    site = await publish();
+    const seal = async (url: string, options: object) => (await issuePassport((await auditSite(url, options)).report, await createIssuer())).jwt;
+    own = await seal(site.url, { trustedOrigins: [new URL(site.url).origin] });
+    foreign = await seal(BASE, serveFiles(sample('meridian').files));
+  });
+  afterAll(() => { site.server.close(); });
+
+  it('accepts a site\'s own passport and refuses one copied from another site', async () => {
+    const address = `${site.url}.well-known/agent-passport.jwt`;
+    site.put(own);
+    expect(await run('verify', address, '--local')).toMatchObject({ code: 0, out: expect.stringContaining(`Passport for ${site.url}`) });
+    site.put(foreign);
+    expect(await run('verify', address, '--local')).toMatchObject({ code: 1, out: expect.stringContaining('issued to') });
+  });
+
+  it('does not let a passport choose a private address to contact', async () => {
+    const file = join(await mkdtemp(join(tmpdir(), 'agentseal-')), 'passport.jwt');
+    await writeFile(file, own);
+    const [loose, refused, named] = await Promise.all([run('verify', file, '--local'), run('verify', file), run('verify', file, '--local', '--site', site.url)]);
+    expect(loose).toMatchObject({ code: 2, out: expect.stringContaining('--site') });
+    expect(refused.code).toBe(1);
+    expect(named.code).toBe(0);
+  });
+
+  it('stops reading a download that is too large to be a passport', async () => {
+    site.put('x'.repeat(200_000));
+    expect(await run('verify', `${site.url}.well-known/agent-passport.jwt`, '--local')).toMatchObject({ code: 2, out: expect.stringContaining('larger than') });
+  });
+});

@@ -16,6 +16,7 @@ const V4_BLOCKS: readonly [string, number, string][] = [
   ['172.16.0.0', 12, 'private'],
   ['192.0.0.0', 24, 'reserved'],
   ['192.0.2.0', 24, 'documentation'],
+  ['192.88.99.0', 24, '6to4 relay'],
   ['192.168.0.0', 16, 'private'],
   ['198.18.0.0', 15, 'benchmarking'],
   ['198.51.100.0', 24, 'documentation'],
@@ -71,14 +72,16 @@ const v6Problem = (ip: string): string | null => {
   if (!g) return 'malformed IPv6';
   const embedded = (hi: number, lo: number) => v4Problem(hi * 65536 + lo);
   if (g.slice(0, 7).every((x) => x === 0)) return g[7] === 1 ? 'loopback' : g[7] === 0 ? 'unspecified' : 'reserved';
-  if (g.slice(0, 5).every((x) => x === 0) && (g[5] === 0xffff || g[5] === 0)) return embedded(g[6]!, g[7]!) ?? 'IPv4-mapped';
+  if (g.slice(0, 4).every((x) => x === 0)) return embedded(g[6]!, g[7]!) ?? 'IPv4-mapped';
   if (g[0] === 0x64 && g[1] === 0xff9b) return embedded(g[6]!, g[7]!) ?? 'NAT64';
-  if (g[0] === 0x2002) return embedded(g[1]!, g[2]!);
+  if (g[0] === 0x2002) return embedded(g[1]!, g[2]!) ?? '6to4';
   if ((g[0]! & 0xfe00) === 0xfc00) return 'private';
   if ((g[0]! & 0xffc0) === 0xfe80) return 'link-local';
   if ((g[0]! & 0xff00) === 0xff00) return 'multicast';
-  if (g[0] === 0x2001 && g[1] === 0xdb8) return 'documentation';
-  return null;
+  if (g[0] === 0x2001 && g[1]! < 0x200) return 'reserved (Teredo and other special uses)';
+  if ((g[0] === 0x2001 && g[1] === 0xdb8) || (g[0] === 0x3fff && g[1]! < 0x1000)) return 'documentation';
+  // Only 2000::/3 is handed out for the public internet, so anything else is refused without a rule of its own.
+  return (g[0]! & 0xe000) === 0x2000 ? null : 'reserved';
 };
 
 /** Say why an IP address is not on the public internet, or null when it is. */
@@ -88,6 +91,7 @@ export const addressProblem = (ip: string): string | null => {
 };
 
 const hostProblem = (host: string): string | null => {
+  if (host.includes('..')) return 'malformed host name';
   if (host.startsWith('[')) {
     const problem = v6Problem(host.slice(1, -1));
     return problem && `${problem} address`;
@@ -113,7 +117,7 @@ export const checkUrl = (raw: string, options: GuardOptions = {}): UrlVerdict =>
   if (options.trustedOrigins?.includes(url.origin)) return { ok: true, url };
   if (url.protocol !== 'https:' && url.protocol !== 'http:') return { ok: false, reason: `${url.protocol} is not https` };
   // The address comes first: "cloud metadata" tells a reader more than "not https".
-  const problem = hostProblem(url.hostname.toLowerCase().replace(/\.$/, ''));
+  const problem = hostProblem(url.hostname.toLowerCase().replace(/\.+$/, ''));
   if (problem) return { ok: false, reason: problem };
   return url.protocol === 'https:' ? { ok: true, url } : { ok: false, reason: 'http: is not https' };
 };

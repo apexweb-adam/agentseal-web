@@ -1,4 +1,5 @@
 import { Validator, type Schema } from '@cfworker/json-schema';
+import { countNodes } from './json.ts';
 import { isObject, list, text, type Json, type JsonObject } from './types.ts';
 
 const ORIGIN = 'https://apexweb-adam.github.io/agentseal-web/schema';
@@ -77,7 +78,13 @@ export interface SchemaProblem {
 
 /** Validate a value. cfworker interprets the schema, so no code is generated and a strict CSP holds. */
 export const validateSchema = (value: Json, schema: JsonObject): SchemaProblem[] => {
-  const result = new Validator(schema as Schema, '2020-12', false).validate(value);
+  let result: ReturnType<Validator['validate']>;
+  try {
+    result = new Validator(schema as Schema, '2020-12', false).validate(value);
+  } catch {
+    // The library trusts keywords to have the right type. A published schema may hold anything.
+    return [{ at: '(schema)', message: 'The schema is malformed, so nothing can be checked against it.' }];
+  }
   if (result.valid) return [];
   // Parent nodes repeat their child's failure, so keep only the deepest reports.
   const deep = result.errors.filter((e) => !['properties', 'items', 'prefixItems', '$ref'].includes(e.keyword));
@@ -94,21 +101,31 @@ export const validateSchema = (value: Json, schema: JsonObject): SchemaProblem[]
 
 const MAX_DEPTH = 24;
 
-/**
- * Copy a third-party schema without the parts that let its author run up our CPU or our network:
- * regular expressions and references.
- */
-export const defuseSchema = (schema: Json, depth = 0): Json => {
+const strip = (schema: Json, depth = 0): Json => {
   if (depth > MAX_DEPTH) return true;
-  if (Array.isArray(schema)) return schema.map((s) => defuseSchema(s, depth + 1));
+  if (Array.isArray(schema)) return schema.map((s) => strip(s, depth + 1));
   if (!isObject(schema)) return schema;
   const out: JsonObject = {};
   for (const [key, value] of Object.entries(schema)) {
     if (key.startsWith('$') || key === 'pattern' || key === 'patternProperties' || key === 'format') continue;
     // A property may legitimately be called "pattern", so names under `properties` are kept.
-    out[key] = key === 'properties' && isObject(value) ? Object.fromEntries(Object.entries(value).map(([k, v]) => [k, defuseSchema(v, depth + 1)])) : defuseSchema(value, depth + 1);
+    out[key] = key === 'properties' && isObject(value) ? Object.fromEntries(Object.entries(value).map(([k, v]) => [k, strip(v, depth + 1)])) : strip(value, depth + 1);
   }
   return out;
+};
+
+const defused = new WeakMap<JsonObject, JsonObject>();
+
+/**
+ * Copy a third-party schema without the parts that let its author run up our CPU or our network:
+ * regular expressions and references.
+ */
+export const defuseSchema = (schema: JsonObject): JsonObject => {
+  const known = defused.get(schema);
+  if (known) return known;
+  const safe = strip(schema) as JsonObject;
+  defused.set(schema, safe);
+  return safe;
 };
 
 const typeOf = (schema: JsonObject): string => {
@@ -118,26 +135,50 @@ const typeOf = (schema: JsonObject): string => {
   return isObject(schema.properties) ? 'object' : 'string';
 };
 
+/** Checking costs up to schema size times value size, so both are capped. */
+const LIMIT = { schemaNodes: 4000, valueNodes: 400, stringLength: 20_000 } as const;
+
+export class SchemaTooLarge extends Error {
+  override name = 'SchemaTooLarge';
+}
+
 /** Build the smallest value a schema should accept. The same schema always gives the same value. */
-export const synthesize = (schema: Json, depth = 0): Json => {
+export const synthesize = (schema: Json): Json => {
+  if (countNodes(schema, LIMIT.schemaNodes) > LIMIT.schemaNodes) throw new SchemaTooLarge('the schema is too large to test');
+  return build(schema, 0, { left: LIMIT.valueNodes });
+};
+
+const build = (schema: Json, depth: number, room: { left: number }): Json => {
+  const spend = (nodes: number) => {
+    room.left -= nodes;
+    if (room.left < 0) throw new SchemaTooLarge('the schema asks for a value too large to test');
+  };
+  const given = (value: Json): Json => {
+    spend(countNodes(value, LIMIT.valueNodes));
+    return value;
+  };
+  spend(1);
   if (!isObject(schema) || depth > MAX_DEPTH) return 'agentseal';
-  if ('const' in schema) return schema.const!;
+  if ('const' in schema) return given(schema.const!);
   const choices = list(schema.enum);
-  if (choices.length) return choices[0]!;
-  if ('default' in schema) return schema.default!;
+  if (choices.length) return given(choices[0]!);
+  if ('default' in schema) return given(schema.default!);
   const examples = list(schema.examples);
-  if (examples.length) return examples[0]!;
+  if (examples.length) return given(examples[0]!);
   const branch = list(schema.anyOf)[0] ?? list(schema.oneOf)[0];
-  if (branch !== undefined) return synthesize(branch, depth + 1);
+  if (branch !== undefined) return build(branch, depth + 1, room);
   switch (typeOf(schema)) {
     case 'object': {
       const props = isObject(schema.properties) ? schema.properties : {};
       const out: JsonObject = {};
-      for (const key of list(schema.required)) if (typeof key === 'string') out[key] = synthesize(props[key] ?? {}, depth + 1);
+      for (const key of list(schema.required)) if (typeof key === 'string') out[key] = build(props[key] ?? {}, depth + 1, room);
       return out;
     }
-    case 'array':
-      return Array.from({ length: Math.min(Number(schema.minItems) || 0, 8) }, () => synthesize(schema.items ?? {}, depth + 1));
+    case 'array': {
+      const out: Json[] = [];
+      for (let i = 0; i < (Number(schema.minItems) || 0); i++) out.push(build(schema.items ?? {}, depth + 1, room));
+      return out;
+    }
     case 'integer':
     case 'number': {
       const low = typeof schema.minimum === 'number' ? schema.minimum : typeof schema.exclusiveMinimum === 'number' ? schema.exclusiveMinimum + 1 : 1;
@@ -148,8 +189,9 @@ export const synthesize = (schema: Json, depth = 0): Json => {
     case 'null':
       return null;
     default: {
-      const min = Math.min(Number(schema.minLength) || 0, 256);
-      const max = typeof schema.maxLength === 'number' ? schema.maxLength : 256;
+      const min = Number(schema.minLength) || 0;
+      if (min > LIMIT.stringLength) throw new SchemaTooLarge('the schema asks for a text too long to test');
+      const max = typeof schema.maxLength === 'number' ? schema.maxLength : Infinity;
       return 'agentseal'.padEnd(min, '.').slice(0, Math.max(max, min));
     }
   }

@@ -19,9 +19,9 @@ export const serveFiles = (files: Record<string, Json | string>, headers: Record
 export const readJson = (path: string): JsonObject => JSON.parse(readFileSync(join(PUBLIC, path), 'utf8')) as JsonObject;
 
 export type Any = any;
-export interface Site { manifest: Any; network: Any }
+export interface Site { manifest: Any; network: Any; files: Record<string, Json> }
 
-export const sample = (name: 'meridian' | 'northwind' | 'relay'): Site & { files: Record<string, Json> } => {
+export const sample = (name: 'meridian' | 'northwind' | 'relay'): Site => {
   const manifest = readJson(`samples/${name}/agent-manifest.json`) as Any;
   const file = manifest.networks[0].hocon.slice(2) as string;
   const network = readJson(`samples/${name}/${file}`);

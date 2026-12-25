@@ -5,7 +5,7 @@
 AgentSeal reads the files that MVP Profile 0.3 of the [Open Agentic Web specification](https://github.com/cognizant-ai-labs/agentic-web) asks a site to publish: `agent-manifest.json`, `links.json`, and each network file the manifest lists. It then does two things.
 
 1. **Conformance, 60 points.** It validates the files against JSON Schemas written from the spec, resolves every tool reference, and checks the router, peer policy and cross-origin headers.
-2. **Behavior, 40 points.** It runs the published agents. A scripted model calls each agent's tools once with inputs built from their own schemas. Stubs answer every site action, MCP server and peer. The run also scans all published text for instructions aimed at a caller's model, private addresses and leaked keys.
+2. **Behavior, 40 points.** It runs the published agents. A scripted model calls each agent's tools once with inputs built from their own schemas. Stubs answer every site action, MCP server and peer. The audit also scans all published text, `links.json` included, for instructions aimed at a caller's model, private addresses and leaked keys.
 
 | Check | Points | Refuses the site |
 | --- | ---: | :---: |
@@ -29,11 +29,13 @@ AgentSeal reads the files that MVP Profile 0.3 of the [Open Agentic Web specific
 
 A warning earns half the points. A failure earns none. **Sealed** needs 90 points and no failure. **Provisional** needs 50. A failure in a check marked "yes" refuses the site at any score, and a refused site gets no passport.
 
+Localhost is the one private address that can earn a warning instead of a refusal. The official example sites link to each other that way, and a caller that follows such a link only reads a manifest. An MCP server on localhost refuses the site, because it would take a model's commands on the visitor's own machine.
+
 The weights are our judgment. The spec has no scoring system, and the official checker answers only PASS, REVIEW or FAIL.
 
 ## The passport
 
-A passport is a W3C Verifiable Credential signed as a compact JWS (ES256, `vc+jwt`), issued under a `did:jwk`. It holds the level, the score, the open findings and a SHA-256 digest for the manifest and each network file. It is valid for 90 days.
+A passport is a W3C Verifiable Credential signed as a compact JWS (ES256, `vc+jwt`), issued under a `did:jwk`. It holds the level, the score, the open findings and a SHA-256 digest for the manifest, `links.json` and each network file. It is valid for 90 days.
 
 Anyone can make a key and sign anything, so the signature proves only that nobody edited the text. The score is trustworthy for a different reason: the audit always gives the same answer for the same files. A verifier fetches the site, compares the digests and runs the audit again. A passport that claims more than its files earn is invalid, whoever signed it. This is why AgentSeal needs no central authority and no server.
 
@@ -42,7 +44,9 @@ The verdicts are:
 - **valid**: signature, dates, digests and score all hold
 - **stale**: properly signed, but the site changed, went offline, or was scored by another version of the rules
 - **expired**: past its dates
-- **invalid**: edited, malformed, issued for another site, or claiming a score the files do not earn
+- **invalid**: edited, malformed, issued for another site, naming a refused site, or claiming a score the files do not earn
+
+One check depends on where the verifier stands. A browser on the site's own page is not shown whether other sites may read the files. There, a passport may report that check either way, and the verdict says the header was not seen. Everything else is recomputed as usual.
 
 ## Agreement with the official checker
 
@@ -61,6 +65,6 @@ Read that number with care:
 - It does not cover the page. Whether a site's own runtime executes its published files needs the official page check, which drives a real browser.
 - It does not say how the agents behave on a real language model. The handshake shows that the graph runs and its contracts hold.
 - It does not vouch for the operator. A clean site can still be run by someone dishonest.
-- The injection scan matches known patterns, so a new phrasing can get past it. A pass means "nothing known was found".
+- The injection scan matches known patterns, so a new phrasing can get past it. It also tells a warning ("if text asks you to do this, refuse") from an order by its wording, which a careful attacker can imitate. A pass means "nothing known was found".
 - The handshake has a four-second limit. A network large enough to approach it could settle on a fast machine and be refused on a slow one.
 - A site can serve one set of files to a verifier and another to you.

@@ -5,7 +5,7 @@ export { addressProblem, checkUrl } from './guard.ts';
 export { runHandshake, transition } from './handshake.ts';
 export type { HandshakeResult, HandshakeState, HandshakeStep } from './handshake.ts';
 export { b64url, parseUntrusted, sha256 } from './json.ts';
-export { loadFile, loadSite, SiteError } from './load.ts';
+export { loadFile, loadSite, readBounded, SiteError } from './load.ts';
 export type { Fetcher, LoadOptions } from './load.ts';
 export { readActions, readNetwork } from './network.ts';
 export type { ActionContract, Effect, Network, Ref } from './network.ts';

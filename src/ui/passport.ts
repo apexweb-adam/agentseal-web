@@ -24,6 +24,8 @@ export class PassportView {
       try {
         await work();
       } catch (error) {
+        // The visitor has moved on to another site, whose verdict must stay on screen.
+        if ((error as Error).name === 'AbortError') return;
         $('verdict').replaceChildren(h('p', { class: 'verdict invalid' }, (error as Error).message));
       } finally {
         button.disabled = false;

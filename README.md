@@ -40,7 +40,7 @@ npx https://apexweb-adam.github.io/agentseal-web/agentseal-validator.tgz check h
 <agentseal-badge></agentseal-badge>
 ```
 
-The badge verifies the passport in each visitor's browser. If your files change, it says so.
+The badge verifies the passport in each visitor's browser. If your files change, it says so. It looks in the page's own folder first and then in each folder above. Set `site="https://your-site.example/"` to name the folder yourself.
 
 **As a library.** See [packages/validator](packages/validator/README.md).
 
@@ -70,7 +70,7 @@ npm run dev                         # http://127.0.0.1:5173
 npm run typecheck && npm test
 npm run build                       # page, runtime, badge, CLI tarball
 npm run e2e                         # headless Chromium at 1280 and 375 px
-npm run bench                       # rewrites BENCHMARKS.md
+npm run bench                       # times the built page and the library, rewrites BENCHMARKS.md
 node scripts/official.ts <agentic-web checkout>
 ```
 

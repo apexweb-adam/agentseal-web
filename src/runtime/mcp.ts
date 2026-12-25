@@ -1,4 +1,4 @@
-import type { Json, OfferedTool, Outcome } from '../../packages/validator/src/index.ts';
+import { isObject, list, parseUntrusted, readBounded, text, type Json, type OfferedTool, type Outcome } from '../../packages/validator/src/index.ts';
 import { sse } from './openai-model.ts';
 
 interface Reply {
@@ -25,6 +25,8 @@ export class McpClient {
       method: 'POST',
       signal: AbortSignal.any([this.signal, AbortSignal.timeout(20_000)]),
       credentials: 'omit',
+      // The visitor agreed to this address, not to wherever it points next.
+      redirect: 'error',
       headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...(this.session ? { 'mcp-session-id': this.session } : {}) },
       body: JSON.stringify({ jsonrpc: '2.0', method, params, ...(notify ? {} : { id }) }),
     });
@@ -33,12 +35,14 @@ export class McpClient {
     if (notify) return {};
     if (response.headers.get('content-type')?.includes('event-stream') && response.body) {
       for await (const data of sse(response.body)) {
-        const reply = JSON.parse(data) as Reply;
-        if (reply.id === id) return reply;
+        const event = parseUntrusted(data);
+        if (event.ok && event.value.id === id) return event.value as Reply;
       }
       throw new Error('the MCP server closed the stream without an answer');
     }
-    return (await response.json()) as Reply;
+    const parsed = parseUntrusted(new TextDecoder().decode(await readBounded(response)));
+    if (!parsed.ok) throw new Error(`the MCP server's answer is ${parsed.reason}`);
+    return parsed.value as Reply;
   }
 
   async list(): Promise<OfferedTool[]> {
@@ -46,7 +50,7 @@ export class McpClient {
     await this.send('notifications/initialized', {}, true);
     const { result, error } = await this.send('tools/list', {});
     if (error) throw new Error(error.message ?? 'tools/list failed');
-    return (result?.tools ?? []).map((t) => ({ name: t.name, description: t.description ?? '', parameters: t.inputSchema ?? { type: 'object' } }));
+    return list(result?.tools).filter(isObject).filter((t) => text(t.name)).map((t) => ({ name: text(t.name), description: text(t.description), parameters: isObject(t.inputSchema) ? t.inputSchema : { type: 'object' } }));
   }
 
   /** Once a call is on the wire, a lost answer means the outcome is unknown, never "failed" (spec §3.1). */

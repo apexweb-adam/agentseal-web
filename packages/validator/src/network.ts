@@ -65,9 +65,9 @@ export const readActions = (manifest: JsonObject): Map<string, ActionContract> =
   return out;
 };
 
-const isMcpUrl = (url: string): boolean => /\/mcp\/?$|\/mcp\/|\/\/mcp\.|\.mcp\./i.test(url);
+export const isMcpUrl = (url: string): boolean => /\/mcp\/?$|\/mcp\/|\/\/mcp\.|\.mcp\./i.test(url);
 
-const classify = (ref: Json, names: Map<string, JsonObject>, actions: Map<string, ActionContract>, links: JsonObject, slots: string[]): Ref => {
+const classify = (ref: Json, names: Map<string, JsonObject>, actions: Map<string, ActionContract>, links: JsonObject, slots: Set<string>): Ref => {
   if (isObject(ref)) {
     const url = text(ref.url);
     if (!url) return { kind: 'missing', name: JSON.stringify(ref).slice(0, 80), reason: 'an object in tools is an MCP descriptor and needs a url' };
@@ -86,7 +86,7 @@ const classify = (ref: Json, names: Map<string, JsonObject>, actions: Map<string
   if (/^\/(?!\/)./.test(name)) return { kind: 'peer', name, url: name };
   const bound = text(links[name]);
   if (bound) return { kind: 'peer', name, url: bound };
-  if (slots.includes(name)) return { kind: 'slot', name };
+  if (slots.has(name)) return { kind: 'slot', name };
   if (ACTION_PREFIX.test(name) || actions.has(name)) return { kind: 'action', name: actionName(name) };
   return { kind: 'missing', name, reason: 'no agent, tool, link or action has this name' };
 };
@@ -104,7 +104,7 @@ export const readNetwork = (json: JsonObject, entry: { name: string; frontMan: s
   }
   const published = isObject(links?.networks) && isObject(links.networks[entry.name]) ? (links.networks[entry.name] as JsonObject) : {};
   const bindings: JsonObject = { ...(isObject(json.links) ? json.links : {}), ...published };
-  const slots = isObject(json.link_slots) ? Object.keys(json.link_slots) : [];
+  const slots = new Set(isObject(json.link_slots) ? Object.keys(json.link_slots) : []);
   const agents = new Map<string, AgentSpec>();
   for (const [name, spec] of raw) {
     const fn = isObject(spec.function) ? spec.function : {};
@@ -130,7 +130,7 @@ export const readNetwork = (json: JsonObject, entry: { name: string; frontMan: s
     duplicates,
     maxSteps: typeof json.max_steps === 'number' && json.max_steps > 0 ? json.max_steps : null,
     model: text(config.model_name),
-    slots,
+    slots: [...slots],
   };
 };
 

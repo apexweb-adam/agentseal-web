@@ -19,9 +19,9 @@ npx https://apexweb-adam.github.io/agentseal-web/agentseal-validator.tgz check h
 | `check <url> [--json] [--min <score>]` | Audits a site |
 | `keygen <file>` | Makes an ES256 key that only you can read |
 | `seal <url> --key <file> [--out <file>]` | Audits a site and signs a passport |
-| `verify <file or url> [--offline]` | Checks a passport and recomputes its score |
+| `verify <file or url> [--site <url>] [--offline]` | Checks a passport and recomputes its score. A passport downloaded from a site's `.well-known` folder must belong to that site |
 
-`--local` allows http and private addresses for the site you name, for use on your own machine.
+`--local` allows http and private addresses for the site you name, for use on your own machine. With `verify`, name it with `--site`.
 
 Exit codes: 0 when the site passes, 1 when it is refused, falls below `--min` or its passport does not hold, and 2 when the command could not run.
 

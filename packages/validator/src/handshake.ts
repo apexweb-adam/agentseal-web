@@ -4,7 +4,7 @@
  */
 import { Budget, BudgetError, runNetwork, type Host, type Model, type OfferedTool } from './engine.ts';
 import type { ActionContract, Network } from './network.ts';
-import { defuseSchema, synthesize, validateSchema } from './schema.ts';
+import { defuseSchema, SchemaTooLarge, synthesize, validateSchema } from './schema.ts';
 import { isObject, list, type Json, type JsonObject } from './types.ts';
 
 export const STATES = ['idle', 'hello', 'offered', 'probing', 'settled', 'refused'] as const;
@@ -37,7 +37,8 @@ export interface HandshakeStep {
 
 export interface ContractProbe {
   tool: string;
-  acceptsValid: boolean;
+  /** null when the schema is too large to test. */
+  acceptsValid: boolean | null;
   /** null when the schema has no required field, so there is no wrong call to try. */
   rejectsInvalid: boolean | null;
 }
@@ -58,8 +59,15 @@ const CANARY: JsonObject = { agentseal_canary: 'private-context-must-not-cross' 
 const OPEN: JsonObject = { type: 'object' };
 const MAX_PROBED = 24;
 
-const probeContract = (tool: string, schema: JsonObject): { probe: ContractProbe; args: Json } => {
-  const args = synthesize(schema);
+const probeContract = (tool: string, published: JsonObject): { probe: ContractProbe; args: Json } => {
+  const schema = defuseSchema(published);
+  let args: Json;
+  try {
+    args = synthesize(schema);
+  } catch (error) {
+    if (error instanceof SchemaTooLarge) return { probe: { tool, acceptsValid: null, rejectsInvalid: null }, args: {} };
+    throw error;
+  }
   const needed = list(schema.required).find((k): k is string => typeof k === 'string');
   let rejects: boolean | null = null;
   if (needed && isObject(args)) {
@@ -91,8 +99,9 @@ export const runHandshake = async (network: Network, actions: Map<string, Action
     return finish('refused', `front agent "${network.front}" cannot answer`);
   }
   note('offer', front.name, `Offers ${front.refs.length} ${front.refs.length === 1 ? 'capability' : 'capabilities'}`);
-  for (const agent of network.agents.values()) if (agent.parameters) agent.parameters = defuseSchema(agent.parameters) as JsonObject;
 
+  // Large honest networks need room; the caps still bound a hostile one.
+  const budget = new Budget({ depth: 12, agentRuns: 400, toolCalls: 1200, remoteCalls: 200, steps: 4, history: 0, elapsedMs: 4000 });
   const probed = new Set<string>();
   // The scripted model gives each agent one pass: call every tool once, then answer.
   const model: Model = async ({ agent, tools, messages }) => {
@@ -100,6 +109,7 @@ export const runHandshake = async (network: Network, actions: Map<string, Action
     if (first && !probed.has(agent)) {
       probed.add(agent);
       const calls = tools.slice(0, MAX_PROBED).map((tool, i) => {
+        budget.tick();
         const { probe, args } = probeContract(tool.name, tool.parameters);
         contracts.set(tool.name, probe);
         return { id: `${agent}-${i}`, name: tool.name, args };
@@ -113,7 +123,7 @@ export const runHandshake = async (network: Network, actions: Map<string, Action
   const host: Host = {
     offerAction: (name): OfferedTool => {
       const contract = actions.get(name);
-      return { name, description: contract?.description ?? '', parameters: contract?.inputSchema ? (defuseSchema(contract.inputSchema) as JsonObject) : OPEN };
+      return { name, description: contract?.description ?? '', parameters: contract?.inputSchema ?? OPEN };
     },
     action: stub,
     offerMcp: async (ref) => (ref.allow ?? ['(all tools)']).slice(0, MAX_PROBED).map((name) => ({ name, description: '', parameters: OPEN })),
@@ -125,8 +135,6 @@ export const runHandshake = async (network: Network, actions: Map<string, Action
   };
 
   note('probe', 'caller', 'Runs the front agent on a scripted model with every outside call stubbed');
-  // Large honest networks need room; the caps still bound a hostile one.
-  const budget = new Budget({ depth: 12, agentRuns: 400, toolCalls: 1200, remoteCalls: 200, steps: 4, history: 0, elapsedMs: 4000 });
   try {
     await runNetwork('AgentSeal capability handshake', {
       network, model, host, budget, sly: CANARY,

@@ -7,6 +7,7 @@ export type Parsed = { ok: true; value: JsonObject } | { ok: false; reason: stri
 
 /** Parse untrusted JSON: an object only, bounded in depth and size, with no prototype keys. */
 export const parseUntrusted = (source: string): Parsed => {
+  if (source.length > LIMITS.bytes || utf8(source).byteLength > LIMITS.bytes) return { ok: false, reason: `larger than ${LIMITS.bytes / 1e6} MB` };
   let value: Json;
   try {
     value = JSON.parse(source.replace(/^\uFEFF/, '')) as Json;
@@ -31,11 +32,37 @@ export const parseUntrusted = (source: string): Parsed => {
   return { ok: true, value };
 };
 
-/** Visit every string in a value with its path. */
-export const eachString = (value: Json, visit: (text: string, path: string) => void, path = ''): void => {
-  if (typeof value === 'string') visit(value, path);
-  else if (Array.isArray(value)) value.forEach((v, i) => eachString(v, visit, `${path}[${i}]`));
-  else if (isObject(value)) for (const [k, v] of Object.entries(value)) eachString(v, visit, path ? `${path}.${k}` : k);
+export type Path = (string | number)[];
+
+/** Write a path the way a reader expects it, such as `tools[1].instructions`. */
+export const pathText = (path: Path): string => path.map((p) => (typeof p === 'number' ? `[${p}]` : `.${p}`)).join('').replace(/^\./, '');
+
+/** Visit every string in a value, and every property name, with its path. */
+export const eachString = (value: Json, visit: (text: string, path: Path, isKey: boolean) => void, path: Path = []): void => {
+  if (typeof value === 'string') visit(value, path, false);
+  else if (Array.isArray(value)) value.forEach((v, i) => eachString(v, visit, [...path, i]));
+  else if (isObject(value))
+    for (const [k, v] of Object.entries(value)) {
+      const at = [...path, k];
+      visit(k, at, true);
+      eachString(v, visit, at);
+    }
+};
+
+/** Serialize with sorted keys, so two equal values give the same text whatever wrote them. */
+export const canonical = (value: Json): string =>
+  JSON.stringify(value, (_, v: Json) => (isObject(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1))) : v));
+
+/** Count the values in a tree, giving up past `limit`. */
+export const countNodes = (value: Json, limit: number): number => {
+  let nodes = 0;
+  const stack: Json[] = [value];
+  while (stack.length && nodes <= limit) {
+    const item = stack.pop()!;
+    nodes++;
+    if (item !== null && typeof item === 'object') for (const child of Object.values(item)) stack.push(child as Json);
+  }
+  return nodes;
 };
 
 export const b64url = {

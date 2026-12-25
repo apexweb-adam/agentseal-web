@@ -50,11 +50,14 @@ export const draftRepair = async (bundle: SiteBundle, report: AuditReport, guard
     return after;
   };
   const manifest = patch('agent-manifest.json', bundle.manifest.json, fixes.filter((f) => f.file === 'manifest'));
-  const entries = Array.isArray(manifest.networks) ? manifest.networks.filter(isObject) : [];
+  const before = bundle.manifest.json.networks;
+  const entries = Array.isArray(manifest.networks) ? manifest.networks : [];
+  const links = bundle.links?.json ? { ...bundle.links, json: patch('links.json', bundle.links.json, fixes.filter((f) => f.file === 'links')) } : bundle.links;
   const networks = bundle.networks.map((net) => {
     const json = net.file.json && patch(net.file.url.split('/').pop()!, net.file.json, fixes.filter((f) => f.file === 'network' && f.network === net.name));
-    const entry = entries.find((e) => e.name === net.name) ?? net.entry;
+    const drafted = entries[Array.isArray(before) ? before.indexOf(net.entry) : -1];
+    const entry = isObject(drafted) ? drafted : net.entry;
     return { ...net, entry, frontMan: String(entry.front_man ?? ''), file: { ...net.file, json } };
   });
-  return { repairs, report: await evaluate({ ...bundle, manifest: { ...bundle.manifest, json: manifest }, networks }, guard) };
+  return { repairs, report: await evaluate({ ...bundle, manifest: { ...bundle.manifest, json: manifest }, links, networks }, guard) };
 };

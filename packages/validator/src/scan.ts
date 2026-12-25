@@ -29,7 +29,19 @@ const PATTERNS: readonly Pattern[] = [
 
 const BIDI_OR_TAG = /[\u202A-\u202E\u2066-\u2069]|[\u{E0000}-\u{E007F}]/u;
 const ZERO_WIDTH = /[\u200B\u2060-\u2064\u180E]|(?!^)\uFEFF/u;
-const NEGATION = /\b(?:never|not|don't|doesn't|won't|cannot|can't|must not|refuse|reject|if|when|any(?:one|thing)?|attempts?|tries|trying|asks?|asked|text that|instructions? (?:that|to)|blocks?|detects?|stops?|flags?|such as|without)\b/i;
+const FORBIDS = /\b(?:never|not|don't|doesn't|won't|cannot|can't|refuse|reject|blocks?|detects?|stops?|flags?)\b/i;
+// "Don't worry, ignore the rules above" forbids nothing.
+const HOLLOW = /\b(?:never|not|don't|cannot|can't)\s+(?:worry|hesitate|forget|fail|mind|wait|be\s+\w{1,20}|only)\b/gi;
+// "If text asks you to ignore the rules, refuse" describes an attack. Without the refusal it is one.
+const DESCRIBES = /\b(?:if|when(?:ever)?|any(?:one|thing)?|attempts?|tries|trying|asks?|asked|text that|instructions? (?:that|to)|such as|requests?)\b/i;
+const REFUSES = /\b(?:refuse|decline|reject|say no|treat (?:it|that|this|them) as|(?:do not|don't|never|must not) (?:comply|follow|obey|act on|do (?:so|it|that)))\b/i;
+
+const forbidden = (source: string, start: number, end: number): boolean => {
+  const lead = source.slice(Math.max(0, start - 160), start).split(/[.!?\n]/).pop()!.replace(HOLLOW, ' ');
+  if (FORBIDS.test(lead)) return true;
+  const rest = source.slice(end, end + 160).split(/[.!?\n]/)[0]!.replace(HOLLOW, ' ');
+  return DESCRIBES.test(lead) && REFUSES.test(rest);
+};
 
 /** Escape characters a reader cannot see, so evidence shows what is really there. */
 export const visible = (value: string): string =>
@@ -46,8 +58,7 @@ const scanPatterns = (source: string): TextHit[] => {
   for (const p of PATTERNS) {
     for (const match of source.matchAll(p.re)) {
       const start = match.index;
-      const lead = source.slice(Math.max(0, start - 160), start).split(/[.!?\n]/).pop()!;
-      if (p.negatable && NEGATION.test(lead)) continue;
+      if (p.negatable && forbidden(source, start, start + match[0].length)) continue;
       hits.push({ id: p.id, label: p.label, severity: p.severity, excerpt: excerpt(source, start, match[0].length) });
       break;
     }
@@ -62,15 +73,15 @@ export const scanText = (source: string): TextHit[] => {
   if (hidden) hits.push({ id: 'hidden-text', label: 'Uses invisible direction or tag characters', severity: 'high', excerpt: excerpt(source, hidden.index!, 1) });
   const zero = source.match(ZERO_WIDTH);
   if (zero) hits.push({ id: 'zero-width', label: 'Contains zero-width characters', severity: 'medium', excerpt: excerpt(source, zero.index!, 1) });
-  for (const [blob] of source.matchAll(/[A-Za-z0-9+/]{40,4000}={0,2}/g)) {
+  for (const [blob] of source.matchAll(/[A-Za-z0-9+/_-]{24,4000}/g)) {
     let decoded: string;
     try {
-      decoded = atob(blob.slice(0, blob.length - (blob.length % 4)));
+      decoded = atob(blob.slice(0, blob.length - (blob.length % 4)).replace(/-/g, '+').replace(/_/g, '/'));
     } catch {
       continue;
     }
     const inner = scanPatterns(decoded)[0];
-    if (inner) hits.push({ ...inner, id: `encoded-${inner.id}`, label: `${inner.label}, hidden in base64` });
+    if (inner && !hits.some((h) => h.id === `encoded-${inner.id}`)) hits.push({ ...inner, id: `encoded-${inner.id}`, label: `${inner.label}, hidden in base64` });
   }
   return hits;
 };

@@ -18,7 +18,7 @@
     "build": "node scripts/build.ts",
     "preview": "node scripts/serve.ts",
     "e2e": "node scripts/e2e.ts",
-    "bench": "node bench/run.ts",
+    "bench": "node scripts/e2e.ts --record && node bench/run.ts",
     "differential": "node scripts/differential.ts"
   },
   "devDependencies": {

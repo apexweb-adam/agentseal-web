@@ -3,7 +3,7 @@
  * agents after consent, and the audit handshake on a scripted model.
  */
 import { allowedSly, type AgentSpec, type Network, type Ref } from './network.ts';
-import { validateSchema } from './schema.ts';
+import { defuseSchema, validateSchema } from './schema.ts';
 import { isObject, text, type Json, type JsonObject } from './types.ts';
 
 export interface ToolCall {
@@ -86,8 +86,12 @@ export class Budget {
     this.limits = limits;
   }
 
-  spend(kind: 'agentRuns' | 'toolCalls' | 'remoteCalls'): void {
+  tick(): void {
     if (performance.now() - this.started > this.limits.elapsedMs) throw new BudgetError(`stopped after ${this.limits.elapsedMs / 1000} s`);
+  }
+
+  spend(kind: 'agentRuns' | 'toolCalls' | 'remoteCalls'): void {
+    this.tick();
     if (++this.used[kind] > this.limits[kind]) throw new BudgetError(`stopped: more than ${this.limits[kind]} ${{ agentRuns: 'agent runs', toolCalls: 'tool calls', remoteCalls: 'remote calls' }[kind]}`);
   }
 
@@ -138,9 +142,16 @@ export const runNetwork = async (request: string, options: RunOptions): Promise<
 
   const bind = async (agent: AgentSpec, context: CallContext): Promise<Bound[]> => {
     const out: Bound[] = [];
+    const taken = new Set<string>();
+    const repeats = new Map<string, number>();
     const add = (ref: Ref, name: string, description: string, parameters: JsonObject | null, remote?: string) => {
-      let id = toolId(name);
-      while (out.some((t) => t.name === id)) id = `${id.slice(0, 60)}_2`;
+      const stem = toolId(name);
+      let id = stem;
+      for (let n = repeats.get(stem) ?? 2; taken.has(id); n++) {
+        id = `${stem.slice(0, 54)}_${n}`;
+        repeats.set(stem, n + 1);
+      }
+      taken.add(id);
       out.push({ name: id, description, parameters: parameters ?? REQUEST_SCHEMA, ref, ...(remote ? { remote } : {}) });
     };
     for (const ref of agent.refs) {
@@ -161,7 +172,8 @@ export const runNetwork = async (request: string, options: RunOptions): Promise<
 
   const dispatch = async (agent: AgentSpec, tool: Bound | undefined, call: ToolCall, context: CallContext): Promise<Outcome> => {
     if (!tool) return { status: 'failed', reason: `no tool named "${call.name}" is offered to ${agent.name}` };
-    const problems = validateSchema(call.args, tool.parameters);
+    // Agents, peers and MCP servers all write their own schemas, so this is the one place they are made safe to run.
+    const problems = validateSchema(call.args, defuseSchema(tool.parameters));
     if (problems.length) return { status: 'failed', reason: `arguments rejected: ${problems.map((p) => `${p.at}: ${p.message}`).join('; ')}` };
     const { ref } = tool;
     const asked = isObject(call.args) ? text(call.args.request) || JSON.stringify(call.args) : '';

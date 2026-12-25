@@ -1,10 +1,11 @@
 /**
  * <agentseal-badge>: shows a site's Agent Passport and verifies it in the visitor's browser.
  *
- * Attributes: `site` is the folder that holds agent-manifest.json, by default this page's folder.
- * `passport` is the passport or its address, by default `<site>/.well-known/agent-passport.jwt`.
+ * Attributes: `site` is the folder that holds agent-manifest.json. Without it the badge looks for a passport
+ * in this page's folder and then in each folder above. `passport` is the passport or its address, by default
+ * `<site>/.well-known/agent-passport.jwt`.
  */
-import { b64url, sha256, text, verifyPassport, type JsonObject, type Verification } from '../../packages/validator/src/index.ts';
+import { b64url, readBounded, sha256, text, verifyPassport, type JsonObject, type Verification } from '../../packages/validator/src/index.ts';
 import { h, svg } from '../ui/dom.ts';
 import { rosettePaths } from '../ui/rosette.ts';
 
@@ -22,6 +23,23 @@ svg { width: 34px; height: 34px; fill: none; stroke: var(--tone); stroke-width: 
 b, span { display: block; }
 b { font-weight: 600; }
 span { color: var(--tone); font-size: 12px; font-variant-numeric: tabular-nums; }`;
+
+const LEVELS: Record<string, string> = { sealed: 'Sealed', provisional: 'Provisional' };
+
+/** The folder an address names: `/shop` and `/shop/index.html` both have their files beside a trailing slash. */
+const folder = (address: string): URL => {
+  const url = new URL(address, document.baseURI);
+  const last = url.pathname.split('/').pop()!;
+  url.pathname = last && !last.includes('.') ? `${url.pathname}/` : url.pathname.slice(0, url.pathname.length - last.length);
+  url.search = url.hash = '';
+  return url;
+};
+
+const above = (start: URL): URL[] => {
+  const out = [start];
+  while (out.at(-1)!.pathname !== '/') out.push(new URL('..', out.at(-1)));
+  return out;
+};
 
 type State = Verification['verdict'] | 'checking' | 'none';
 
@@ -53,20 +71,27 @@ export class AgentSealBadge extends HTMLElement {
 
   private async check(): Promise<void> {
     const turn = ++this.turn;
-    const site = new URL(this.getAttribute('site') || './', document.baseURI).href;
-    this.show('checking', 'Checking the passport', site);
+    const named = this.getAttribute('site');
     const given = this.getAttribute('passport');
+    const start = named ? folder(named) : new URL('./', document.baseURI);
+    let site = start.href;
+    this.show('checking', 'Checking the passport', site);
     try {
       let jwt = given ?? '';
       if (!/^[\w-]+\.[\w-]+\.[\w-]+$/.test(jwt)) {
-        const response = await fetch(new URL(given || '.well-known/agent-passport.jwt', site), { credentials: 'omit' });
-        if (!response.ok) throw new Error('No passport published');
-        jwt = (await response.text()).trim();
+        jwt = '';
+        for (const place of named || given ? [start] : above(start)) {
+          const response = await fetch(new URL(given || '.well-known/agent-passport.jwt', place), { credentials: 'omit' });
+          if (!response.ok) continue;
+          [site, jwt] = [place.href, new TextDecoder().decode(await readBounded(response, 100_000)).trim()];
+          break;
+        }
+        if (!jwt) throw new Error('No passport published');
       }
       const { verdict, claims } = await verifyPassport(jwt, { site, trustedOrigins: [location.origin] });
       const subject = (claims?.credentialSubject ?? {}) as JsonObject;
       const seed = b64url.decode((await sha256(new TextEncoder().encode(jwt))).slice('sha256-'.length));
-      const line = { valid: `${text(subject.level) === 'sealed' ? 'Sealed' : 'Provisional'}, ${String(subject.score)}/100`, stale: 'Site changed since the audit', expired: 'Passport expired', invalid: 'Passport not valid' }[verdict];
+      const line = { valid: `${LEVELS[text(subject.level)]}, ${String(subject.score)}/100`, stale: 'Site changed since the audit', expired: 'Passport expired', invalid: 'Passport not valid' }[verdict];
       if (turn === this.turn) this.show(verdict, line, site, seed);
     } catch {
       if (turn === this.turn) this.show('none', 'No passport published', site);

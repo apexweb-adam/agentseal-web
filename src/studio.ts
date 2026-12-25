@@ -191,6 +191,7 @@ export class Studio {
     const current = this.bench.report;
     const target = current && current.score < 100 ? current : await auditInTab(`${BASE}samples/relay/`);
     const { jwt } = await issuePassport({ ...target, level: 'sealed', score: 100, conformance: 60, behavior: 40 }, await createIssuer());
+    if (this.bench.report !== current) throw new DOMException('Another audit replaced this one before the forgery was signed.', 'AbortError');
     return this.swap({ jwt, altered: 'forged' });
   }
 

@@ -42,7 +42,9 @@ for (const button of document.querySelectorAll<HTMLButtonElement>('[data-sample]
 
 startDesk(studio);
 
-$('own-badge').setAttribute('site', BASE);
+// Our passport names the published address, so a copy running anywhere else has none of its own.
+if (BASE === LIVE) $('own-badge').setAttribute('site', BASE);
+else $('own-badge').parentElement!.replaceChildren(h('span', { class: 'muted' }, 'The live badge shows here on the published site. Its passport is not valid for a copy.'));
 $('badge-snippet').textContent = `<script type="module" src="${LIVE}badge.js"></script>\n<agentseal-badge></agentseal-badge>`;
 $('cli-snippet').textContent = `npx ${LIVE}agentseal-validator.tgz \\\n  check https://your-site.example/ --min 90`;
 $('lib-snippet').textContent = `import { auditSite } from 'agentseal-validator';\n\nconst { report } = await auditSite('https://your-site.example/');\nconsole.log(report.level, report.score);`;

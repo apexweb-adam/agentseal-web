@@ -5,11 +5,13 @@
  * deterministic and the passport pins every file by SHA-256, so a verifier fetches the site and works the
  * score out again. A passport that claims more than the site earns fails, whoever signed it.
  */
-import { auditSite, ENGINE } from './audit.ts';
-import { b64url, utf8 } from './json.ts';
+import { assumeClosed, auditSite, ENGINE } from './audit.ts';
+import { b64url, canonical, utf8 } from './json.ts';
 import type { LoadOptions } from './load.ts';
-import { isObject, text, type AuditReport, type JsonObject } from './types.ts';
+import { isObject, list, text, type AuditReport, type JsonObject } from './types.ts';
 
+const CONTEXT = 'https://www.w3.org/ns/credentials/v2';
+const TYPES = ['VerifiableCredential', 'AgentPassport'];
 const ALG = { name: 'ECDSA', namedCurve: 'P-256' } as const;
 const SIGN = { name: 'ECDSA', hash: 'SHA-256' } as const;
 export const VALID_DAYS = 90;
@@ -37,7 +39,7 @@ const issuerKey = async (did: string): Promise<CryptoKey> => {
   return crypto.subtle.importKey('jwk', { kty: 'EC', crv: 'P-256', x: text(jwk.x), y: text(jwk.y) }, ALG, false, ['verify']);
 };
 
-/** Everything a passport claims about a site. Rebuilding it from a fresh audit must give the same JSON. */
+/** Everything a passport claims about a site. Rebuilding it from a fresh audit must give the same values. */
 export const subjectOf = (report: AuditReport): JsonObject => ({
   id: report.site,
   type: 'AgenticWebsite',
@@ -47,6 +49,7 @@ export const subjectOf = (report: AuditReport): JsonObject => ({
   behavior: report.behavior,
   engine: report.engine,
   manifestDigest: report.manifestDigest,
+  linksDigest: report.linksDigest,
   networks: report.networks.map((n) => ({ name: n.name, frontAgent: n.frontAgent, digest: n.digest, capabilities: n.capabilities })),
   openFindings: report.checks.filter((c) => c.status !== 'pass' && c.status !== 'info').map((c) => `${c.id}:${c.status}`),
 });
@@ -59,9 +62,9 @@ export interface Issued {
 export const issuePassport = async (report: AuditReport, issuer: Issuer, now = new Date()): Promise<Issued> => {
   if (report.level === 'refused') throw new Error('AgentSeal does not issue a passport to a refused site');
   const claims: JsonObject = {
-    '@context': ['https://www.w3.org/ns/credentials/v2'],
+    '@context': [CONTEXT],
     id: `urn:uuid:${crypto.randomUUID()}`,
-    type: ['VerifiableCredential', 'AgentPassport'],
+    type: [...TYPES],
     issuer: issuer.did,
     validFrom: now.toISOString(),
     validUntil: new Date(now.getTime() + VALID_DAYS * 86_400_000).toISOString(),
@@ -113,8 +116,12 @@ export const verifySignature = async (jwt: string, now = new Date()): Promise<Ve
   const { header, claims } = decoded;
   const did = text(claims.issuer);
   // The algorithm is fixed here and never taken from the token.
-  const shaped = header.alg === 'ES256' && header.typ === 'vc+jwt' && header.kid === `${did}#0` && isObject(claims.credentialSubject);
-  if (!step('format', 'Format', shaped, shaped ? 'vc+jwt, ES256, did:jwk issuer' : 'header does not describe an Agent Passport')) return { verdict: 'invalid', steps, claims, report: null };
+  const headed = header.alg === 'ES256' && header.typ === 'vc+jwt' && header.cty === 'vc' && header.kid === `${did}#0`;
+  const shaped = headed && list(claims['@context'])[0] === CONTEXT && TYPES.every((t) => list(claims.type).includes(t)) && isObject(claims.credentialSubject);
+  // Nobody can hold a passport for a refused site, however honestly it reports the refusal.
+  const level = isObject(claims.credentialSubject) ? claims.credentialSubject.level : null;
+  const granted = level === 'sealed' || level === 'provisional';
+  if (!step('format', 'Format', shaped && granted, !shaped ? 'This is not a W3C credential of type AgentPassport, signed with ES256 under a did:jwk.' : granted ? 'vc+jwt, ES256, did:jwk issuer' : 'It claims no passing level, and a refused site gets no passport.')) return { verdict: 'invalid', steps, claims, report: null };
   let genuine = false;
   try {
     const cut = jwt.trim().lastIndexOf('.');
@@ -145,14 +152,15 @@ export const verifyPassport = async (jwt: string, options: LoadOptions & { site?
     return fail('files', 'Files', (error as Error).message, 'stale');
   }
   const fresh = subjectOf(report);
-  const pins = (s: JsonObject) => JSON.stringify([s.manifestDigest, (Array.isArray(s.networks) ? s.networks : []).map((n) => (isObject(n) ? [n.name, n.digest] : n))]);
+  const pins = (s: JsonObject) => canonical([s.manifestDigest ?? null, s.linksDigest ?? null, (Array.isArray(s.networks) ? s.networks : []).map((n) => (isObject(n) ? [n.name ?? null, n.digest ?? null] : n))]);
   if (pins(fresh) !== pins(subject)) return fail('files', 'Files', 'The site\'s agent files changed after this passport was issued.', 'stale', report);
-  const files: VerifyStep = { id: 'files', label: 'Files', ok: true, detail: `${report.networks.length + 1} files match their SHA-256 digests` };
-  const honest = JSON.stringify(fresh) === JSON.stringify(subject);
+  const files: VerifyStep = { id: 'files', label: 'Files', ok: true, detail: `${report.networks.length + 1 + (report.linksDigest ? 1 : 0)} files match their SHA-256 digests` };
+  // On the site's own page a browser cannot see the cross-origin header, so either answer to that one check is consistent.
+  const honest = [fresh, ...(report.corsUnseen ? [subjectOf(assumeClosed(report))] : [])].some((s) => canonical(s) === canonical(subject));
   return {
     ...base,
     report,
     verdict: honest ? 'valid' : 'invalid',
-    steps: [...base.steps, files, { id: 'score', label: 'Score', ok: honest, detail: honest ? `Recomputed ${report.score}/100 from the live files` : `The passport claims ${text(String(subject.score))}/100, but these files earn ${report.score}/100.` }],
+    steps: [...base.steps, files, { id: 'score', label: 'Score', ok: honest, detail: honest ? `Recomputed ${String(subject.score)}/100 from the live files${report.corsUnseen ? ', except the cross-origin header, which a browser hides on the site\'s own page' : ''}` : subject.score === report.score ? 'The passport lists results these files do not give.' : `The passport claims ${String(subject.score).slice(0, 12)}/100, but these files earn ${report.score}/100.` }],
   };
 };

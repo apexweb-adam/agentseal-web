@@ -1,8 +1,8 @@
 import { checkUrl, type GuardOptions } from './guard.ts';
 import { runHandshake, type HandshakeResult } from './handshake.ts';
-import { eachString } from './json.ts';
+import { eachString, pathText } from './json.ts';
 import { loadSite, asObject, type LoadOptions } from './load.ts';
-import { reachable, readActions, readNetwork, slyRules, type ActionContract, type Network } from './network.ts';
+import { isMcpUrl, reachable, readActions, readNetwork, slyRules, type ActionContract, type Network } from './network.ts';
 import { scanSecret, scanText } from './scan.ts';
 import { manifestSchema, networkSchema, schemaDrift, validateSchema } from './schema.ts';
 import { isObject, list, text, type AuditReport, type CheckResult, type Finding, type Fix, type Group, type Json, type Level, type NetworkEntry, type SiteBundle } from './types.ts';
@@ -59,15 +59,14 @@ const distance = (a: string, b: string): number => {
 
 const nearest = (name: string, options: string[]): string | null => {
   if (name.length > 80) return null;
-  const ranked = options.filter((o) => o.length <= 80).map((o) => [distance(name.toLowerCase(), o.toLowerCase()), o] as const).sort((x, y) => x[0] - y[0])[0];
+  // A hostile file can list thousands of names, and comparing them all would cost more than a hint is worth.
+  const ranked = options.slice(0, 400).filter((o) => o.length <= 80).map((o) => [distance(name.toLowerCase(), o.toLowerCase()), o] as const).sort((x, y) => x[0] - y[0])[0];
   return ranked && ranked[0] <= Math.max(3, name.length / 3) ? ranked[1] : null;
 };
 
 /** Remove the sentences that scanned as hostile and keep the rest. */
 const withoutHits = (source: string): string =>
   source.split(/(?<=[.!?\n])/).filter((s) => !scanText(s).some((h) => h.severity === 'high')).join('').trim();
-
-const parsePath = (path: string): (string | number)[] => [...path.matchAll(/([^.[\]]+)|\[(\d+)\]/g)].map((m) => (m[2] !== undefined ? Number(m[2]) : m[1]!));
 
 class Ledger {
   private readonly notes = new Map<RuleId, Finding[]>();
@@ -94,13 +93,15 @@ const checkManifest = (bundle: SiteBundle, log: Ledger): void => {
   const problems = validateSchema(manifest, manifestSchema);
   for (const p of problems) log.add('manifest.schema', 'fail', p.message, { at: p.at });
   const names = list(manifest.networks).map((n) => text(asObject(n).name)).filter(Boolean);
-  const twice = names.find((n, i) => names.indexOf(n) !== i);
+  const seen = new Set<string>();
+  const twice = names.find((n) => seen.has(n) || !seen.add(n));
   if (twice) log.add('manifest.schema', 'fail', `Two networks are named "${twice}". A caller picks a network by exact name, so names must be unique.`, { at: 'networks' });
   if (!problems.length && !twice) log.add('manifest.schema', 'pass', `Lists ${names.length} ${names.length === 1 ? 'network' : 'networks'}: ${names.join(', ')}.`);
 
   for (const file of [bundle.manifest, ...bundle.networks.map((n) => n.file)]) {
     const label = file.role === 'manifest' ? 'agent-manifest.json' : file.url.split('/').pop()!;
-    if (file.cors === 'closed') log.add('manifest.cors', 'fail', `${label} sends no Access-Control-Allow-Origin header, so another site's browser cannot read it. Send "Access-Control-Allow-Origin: *".`);
+    if (file.cors === 'closed') log.add('manifest.cors', 'fail', `${label} sends no Access-Control-Allow-Origin header for other sites, so their browsers cannot read it. Send "Access-Control-Allow-Origin: *".`);
+    else if (file.cors === 'unseen') log.add('manifest.cors', 'info', `${label} was read from its own site, where a browser does not show whether others may read it.`);
     else if (file.cors !== 'unknown') log.add('manifest.cors', 'pass', file.cors === 'open' ? `${label} is readable from any origin.` : `${label} was readable from this origin.`);
   }
   if (bundle.links && !bundle.links.json) log.add('manifest.cors', 'info', `links.json was ignored: ${bundle.links.error}.`);
@@ -117,16 +118,25 @@ const checkManifest = (bundle: SiteBundle, log: Ledger): void => {
   } else log.add('manifest.peer_policy', 'warn', 'States no peer policy, so callers cannot tell which origins the agents may contact.', { at: 'peer_policy', fix: { file: 'manifest', path: ['peer_policy'], op: 'set', value: { mode: 'closed', deny_origins: [] }, note: 'Close peer calls unless you mean to allow them' } });
 };
 
-const checkEndpoint = (value: string, what: string, fix: Fix, log: Ledger, guard: GuardOptions): void => {
-  if (!value || (/^\.{0,2}\/(?!\/)/.test(value) && !value.startsWith('//'))) return;
+const checkEndpoint = (published: string, what: string, fix: Fix, log: Ledger, guard: GuardOptions, takesCommands = false): void => {
+  if (!published || /^\.{0,2}\/(?!\/)/.test(published)) return;
+  const router = fix.path[0] === 'llm_router';
   // Inference may run in the browser (spec §1.2), and sites mark that with a scheme of their own such as browser://.
-  if (fix.path[0] === 'llm_router' && /^(?!https?:|file:|ftp:|wss?:)[a-z][a-z0-9+.-]*:\/\//i.test(value)) return;
+  if (router && /^(?!https?:|file:|ftp:|wss?:)[a-z][a-z0-9+.-]*:\/\//i.test(published)) return;
+  const value = published.startsWith('//') ? `https:${published}` : published;
   const verdict = checkUrl(value, guard);
   if (verdict.ok) return;
-  const at = fix.path.map((p) => (typeof p === 'number' ? `[${p}]` : `.${p}`)).join('').slice(1);
-  // A developer's leftover localhost only breaks the site itself. Reaching into a private network does not.
-  const harmless = /loopback|local network name|http: is not https|not a full URL/.test(verdict.reason);
-  log.add('endpoints.safe', harmless ? 'warn' : 'fail', `${what} is refused: ${verdict.reason}.`, { at, evidence: value.slice(0, 200), fix });
+  let { reason } = verdict;
+  let harmless = /^(?:http: is not https|not a full URL)$/.test(reason);
+  if (reason === 'not a full URL') {
+    // A bare host such as 169.254.169.254 reaches the same place as its URL.
+    const bare = checkUrl(`https://${value}`, guard);
+    if (!bare.ok && (/address$/.test(bare.reason) || (bare.reason === 'local network name' && value.includes('.')))) [reason, harmless] = [bare.reason, false];
+  }
+  // Localhost is a developer's leftover where a caller would only read a manifest, and the spec's own examples link that way.
+  // An MCP server there would take a model's commands on the visitor's machine.
+  if (!takesCommands && /^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?:[:/]|$)/i.test(value)) harmless = true;
+  log.add('endpoints.safe', harmless ? 'warn' : 'fail', `${what} is refused: ${reason}.`, { at: pathText(fix.path), evidence: published.slice(0, 200), fix });
 };
 
 const checkEndpoints = (bundle: SiteBundle, log: Ledger, guard: GuardOptions): void => {
@@ -136,30 +146,41 @@ const checkEndpoints = (bundle: SiteBundle, log: Ledger, guard: GuardOptions): v
   list(manifest.allowed_peers).forEach((peer, i) => checkEndpoint(text(peer), 'Allowed peer', { file: 'manifest', path: ['allowed_peers', i], op: 'remove', note: 'Drop the unsafe peer' }, log, guard));
   for (const net of bundle.networks) {
     list(net.file.json?.tools).forEach((agent, a) => list(asObject(agent).tools).forEach((ref, t) => {
-      const url = isObject(ref) ? text(ref.url) : /^[a-z][a-z0-9+.-]*:\/\/|^(?:javascript|data|file):/i.test(text(ref)) ? text(ref) : '';
-      checkEndpoint(url, 'Agent endpoint', { file: 'network', network: net.name, path: ['tools', a, 'tools', t], op: 'remove', note: 'Drop the unsafe endpoint' }, log, guard);
+      const url = isObject(ref) ? text(ref.url) : /^(?:[a-z][a-z0-9+.-]*:)?\/\/|^(?:javascript|data|file):/i.test(text(ref)) ? text(ref) : '';
+      const mcp = isObject(ref) || isMcpUrl(url);
+      checkEndpoint(url, mcp ? 'MCP server' : 'Agent endpoint', { file: 'network', network: net.name, path: ['tools', a, 'tools', t], op: 'remove', note: 'Drop the unsafe endpoint' }, log, guard, mcp);
     }));
+    for (const [slot, peer] of Object.entries(asObject(net.file.json?.links))) checkEndpoint(text(peer), `Link "${slot}"`, { file: 'network', network: net.name, path: ['links', slot], op: 'remove', note: 'Drop the unsafe link' }, log, guard);
   }
+  for (const [network, slots] of Object.entries(asObject(bundle.links?.json?.networks)))
+    for (const [slot, peer] of Object.entries(asObject(slots))) checkEndpoint(text(peer), `Link "${slot}" in links.json`, { file: 'links', path: ['networks', network, slot], op: 'remove', note: 'Drop the unsafe link' }, log, guard);
 };
 
 const scanFile = (json: Json, where: { file: Fix['file']; network?: string }, log: Ledger): void =>
-  eachString(json, (value, at) => {
+  eachString(json, (value, path, isKey) => {
+    const at = pathText(path);
     // A sample query is a visitor's own words, often there to show the agent saying no.
-    const quoted = /sample_queries\[\d+\]$/.test(at);
-    for (const hit of scanText(value)) {
-      const fix: Fix = { ...where, path: parsePath(at), op: 'set', value: withoutHits(value), note: 'Remove the sentence' };
+    const quoted = !isKey && path.at(-2) === 'sample_queries' && (path[0] === 'metadata' || (path[0] === 'networks' && path.length === 4));
+    const hits = scanText(value);
+    const fix: Fix | null = !hits.length ? null : isKey ? { ...where, path, op: 'remove', note: 'Remove the property' } : { ...where, path, op: 'set', value: withoutHits(value), note: 'Remove the sentence' };
+    for (const hit of hits) {
       const bad = hit.severity === 'high' && !quoted;
-      log.add('instructions.clean', bad ? 'fail' : quoted ? 'info' : 'warn', `${hit.label}.`, { at, evidence: hit.excerpt, ...(bad ? { fix } : {}) });
+      log.add('instructions.clean', bad ? 'fail' : quoted ? 'info' : 'warn', `${hit.label}.`, { at, evidence: hit.excerpt, ...(bad && fix ? { fix } : {}) });
     }
     const secret = scanSecret(value);
-    if (secret) log.add('files.secrets', 'fail', `${secret} published in a public file. Revoke it, then remove it.`, { at, fix: { ...where, path: parsePath(at), op: 'remove', note: 'Remove the credential' } });
+    if (secret) log.add('files.secrets', 'fail', `${secret} published in a public file. Revoke it, then remove it.`, { at, fix: { ...where, path, op: 'remove', note: 'Remove the credential' } });
   });
 
 const checkNetwork = (net: NetworkEntry, index: number, network: Network, actions: Map<string, ActionContract>, log: Ledger): void => {
   const json = net.file.json!;
   const agents = [...network.agents.values()];
   const minds = agents.filter((a) => !a.isTool);
-  const at = (agent: string) => list(json.tools).findIndex((t) => text(asObject(t).name) === agent);
+  const places = new Map<string, number>();
+  list(json.tools).forEach((t, i) => {
+    const name = text(asObject(t).name);
+    if (!places.has(name)) places.set(name, i);
+  });
+  const at = (agent: string) => places.get(agent)!;
   const fixIn = (path: Fix['path'], op: Fix['op'], note: string, value?: Json): Fix => ({ file: 'network', network: net.name, path, op, note, ...(value !== undefined ? { value } : {}) });
 
   if (network.duplicates.length) log.add('network.agents', 'fail', `Two entries share the name "${network.duplicates[0]}".`, { at: 'tools' });
@@ -179,16 +200,18 @@ const checkNetwork = (net: NetworkEntry, index: number, network: Network, action
   }
 
   let missing = 0;
+  // Only the first findings are kept, so later ones need no suggestion.
+  const suggest = (name: string, options: () => string[]) => (missing <= 25 ? nearest(name, options()) : null);
   for (const agent of agents) {
     agent.refs.forEach((ref, t) => {
       const path = ['tools', at(agent.name), 'tools', t];
       if (ref.kind === 'missing') {
         missing++;
-        const guess = nearest(ref.name, [...network.agents.keys()].filter((n) => n !== agent.name).concat([...actions.keys()].map((n) => `website_${n}`)));
+        const guess = suggest(ref.name, () => [...network.agents.keys()].filter((n) => n !== agent.name).concat([...actions.keys()].map((n) => `website_${n}`)));
         log.add('network.references', 'fail', `${agent.name} lists "${ref.name}", but ${ref.reason}.`, { at: `tools[${path[1]}].tools[${t}]`, fix: guess ? fixIn(path, 'set', `Point at "${guess}"`, guess) : fixIn(path, 'remove', 'Drop the dead reference') });
       } else if (ref.kind === 'action' && actions.size && !actions.has(ref.name)) {
         missing++;
-        const guess = nearest(ref.name, [...actions.keys()]);
+        const guess = suggest(ref.name, () => [...actions.keys()]);
         log.add('network.references', 'warn', `${agent.name} calls the site action "${ref.name}", but the manifest offers no action by that name.`, { at: `tools[${path[1]}].tools[${t}]`, ...(guess ? { fix: fixIn(path, 'set', `Point at "${guess}"`, `website_${guess}`) } : {}) });
       }
     });
@@ -200,13 +223,14 @@ const checkNetwork = (net: NetworkEntry, index: number, network: Network, action
   else log.add('network.grounded', 'warn', 'The files show no MCP server, tool or site action an agent can use, so answers may rest on the model alone.');
 
   let unresolved = 0;
-  eachString(json, (value, path) => {
+  eachString(json, (value, path, isKey) => {
+    if (isKey) return;
     if (/^\$\{\??[^}]{1,200}\}$/.test(value.trim())) {
       unresolved++;
-      log.add('network.data_only', 'fail', 'Holds an unresolved substitution. Publish the resolved value.', { at: path, evidence: value.slice(0, 120) });
+      log.add('network.data_only', 'fail', 'Holds an unresolved substitution. Publish the resolved value.', { at: pathText(path), evidence: value.slice(0, 120) });
     } else if (/^(?:file:\/\/|\/Users\/|\/home\/|[A-Za-z]:\\)/.test(value)) {
       unresolved++;
-      log.add('network.data_only', 'warn', 'Points at a path on the publisher\'s computer.', { at: path, evidence: value.slice(0, 120) });
+      log.add('network.data_only', 'warn', 'Points at a path on the publisher\'s computer.', { at: pathText(path), evidence: value.slice(0, 120) });
     }
   });
   if (!unresolved) log.add('network.data_only', 'pass', 'No unresolved value or local path.');
@@ -243,7 +267,8 @@ const judgeHandshake = (network: Network, run: HandshakeResult, log: Ledger): vo
   else log.add('handshake.reach', 'pass', `Reached all ${minds.length} ${minds.length === 1 ? 'agent' : 'agents'}.`);
 
   for (const c of run.contracts) {
-    if (!c.acceptsValid) log.add('capability.contract', 'fail', `${c.tool} rejects an input built from its own schema, so the schema contradicts itself.`);
+    if (c.acceptsValid === null) log.add('capability.contract', 'warn', `${c.tool} has an input schema too large to test.`);
+    else if (!c.acceptsValid) log.add('capability.contract', 'fail', `${c.tool} rejects an input built from its own schema, so the schema contradicts itself.`);
     else if (c.rejectsInvalid === false) log.add('capability.contract', 'warn', `${c.tool} accepts a call without its required field.`);
   }
   if (run.agentsRun.length) log.add('capability.contract', 'pass', `Checked ${run.contracts.length} ${run.contracts.length === 1 ? 'contract' : 'contracts'} with a valid and an invalid call.`);
@@ -255,6 +280,19 @@ export const levelOf = (score: number, checks: readonly CheckResult[]): Level =>
   return score >= LEVELS.sealed && !checks.some((c) => c.status === 'fail') ? 'sealed' : 'provisional';
 };
 
+const totals = (checks: CheckResult[]): Pick<AuditReport, 'checks' | 'conformance' | 'behavior' | 'score' | 'level'> => {
+  const sum = (group: Group) => checks.filter((c) => c.group === group).reduce((n, c) => n + c.earned, 0);
+  const [conformance, behavior] = [sum('conformance'), sum('behavior')];
+  const score = Math.round(conformance + behavior);
+  return { checks, conformance, behavior, score, level: levelOf(score, checks) };
+};
+
+/** The same report with the cross-origin check failed, for a verifier that could not see the header. */
+export const assumeClosed = (report: AuditReport): AuditReport => ({
+  ...report,
+  ...totals(report.checks.map((c) => (c.id === 'manifest.cors' ? { ...c, status: 'fail' as const, earned: 0 } : c))),
+});
+
 /** Judge files that are already loaded. The same bytes give the same report, apart from timings. */
 export const evaluate = async (bundle: SiteBundle, guard: GuardOptions = {}): Promise<AuditReport> => {
   const started = performance.now();
@@ -264,8 +302,9 @@ export const evaluate = async (bundle: SiteBundle, guard: GuardOptions = {}): Pr
   checkManifest(bundle, log);
   checkEndpoints(bundle, log, guard);
   scanFile(manifest, { file: 'manifest' }, log);
+  if (bundle.links?.json) scanFile(bundle.links.json, { file: 'links' }, log);
 
-  const graphs: Network[] = [];
+  const graphs: { net: NetworkEntry; network: Network }[] = [];
   for (const net of bundle.networks) {
     if (!net.file.json) {
       log.add('network.schema', 'fail', `${net.name}: ${net.file.url.split('/').pop()} ${net.file.error}.`);
@@ -277,12 +316,12 @@ export const evaluate = async (bundle: SiteBundle, guard: GuardOptions = {}): Pr
     scanFile(net.file.json, { file: 'network', network: net.name }, log);
     const network = readNetwork(net.file.json, net, manifest, bundle.links?.json ?? null);
     checkNetwork(net, list(manifest.networks).indexOf(net.entry), network, actions, log);
-    graphs.push(network);
+    graphs.push({ net, network });
   }
   const validateMs = performance.now() - started;
 
   const runs: HandshakeResult[] = [];
-  for (const network of graphs) {
+  for (const { network } of graphs) {
     const run = await runHandshake(network, actions);
     judgeHandshake(network, run, log);
     runs.push(run);
@@ -294,23 +333,14 @@ export const evaluate = async (bundle: SiteBundle, guard: GuardOptions = {}): Pr
   }
   const handshakeMs = performance.now() - started - validateMs;
 
-  const checks = log.results();
-  const total = (group: Group) => checks.filter((c) => c.group === group).reduce((n, c) => n + c.earned, 0);
-  const [conformance, behavior] = [total('conformance'), total('behavior')];
-  const score = Math.round(conformance + behavior);
   return {
     engine: ENGINE,
     site: bundle.base,
-    level: levelOf(score, checks),
-    score,
-    conformance,
-    behavior,
-    checks,
-    networks: graphs.map((g, i) => {
-      const file = bundle.networks.find((n) => n.name === g.name)!.file;
-      return { name: g.name, frontAgent: g.front, digest: file.digest, agents: [...g.agents.keys()], capabilities: runs[i]!.toolsCalled };
-    }),
+    ...totals(log.results()),
+    corsUnseen: [bundle.manifest, ...bundle.networks.map((n) => n.file)].some((f) => f.cors === 'unseen'),
+    networks: graphs.map(({ net, network }, i) => ({ name: network.name, frontAgent: network.front, digest: net.file.digest, agents: [...network.agents.keys()], capabilities: runs[i]!.toolsCalled })),
     manifestDigest: bundle.manifest.digest,
+    linksDigest: bundle.links?.json ? bundle.links.digest : null,
     transcript: runs.flatMap((r) => r.transcript),
     timings: { fetchMs: Math.max(0, bundle.manifest.ms) + Math.max(0, ...bundle.networks.map((n) => n.file.ms)), validateMs, handshakeMs },
   };

@@ -8,7 +8,7 @@
  *   import { AgentRuntime, openAiModel } from './runtime/agent-runtime.js';
  */
 import {
-  Budget, evaluate, loadSite, readActions, readNetwork, runNetwork,
+  Budget, checkUrl, evaluate, loadSite, readActions, readNetwork, runNetwork, scanText,
   type AuditReport, type CallContext, type EngineEvent, type Host, type Json, type JsonObject, type Message, type Model, type Network, type OfferedTool, type Outcome, type SiteBundle,
 } from '../../packages/validator/src/index.ts';
 import { McpClient } from './mcp.ts';
@@ -50,19 +50,49 @@ export interface RuntimeOptions {
   audit?: (bundle: SiteBundle) => Promise<AuditReport>;
 }
 
+type Turn = { signal?: AbortSignal; onEvent?: (event: EngineEvent) => void };
+
+/** One network that is running, and the folder its relative addresses start from. */
+interface Running {
+  base: string;
+  own: boolean;
+  /** Every network above this one, itself included, so a cycle is seen whatever way its address is written. */
+  stack: string[];
+}
+
+const identity = (base: string, name: string): string => {
+  try {
+    return `${decodeURIComponent(base)}${name}`;
+  } catch {
+    return `${base}${name}`;
+  }
+};
+
+const steers = (value: Json): boolean => scanText(JSON.stringify(value)).some((hit) => hit.severity === 'high');
+
+/** Words from another site go to this page's model, so ones that try to steer it are held back. */
+const screen = (outcome: Outcome): Outcome =>
+  outcome.status === 'succeeded' ? (steers(outcome.result) ? { status: 'succeeded', result: '[answer withheld: it tries to steer a model]' } : outcome) : steers(outcome.reason) ? { ...outcome, reason: '[reason withheld: it tries to steer a model]' } : outcome;
+
 export class AgentRuntime {
   private readonly history: Message[] = [];
   private readonly options: RuntimeOptions;
+  private readonly base: string;
   readonly network: Network;
 
-  private constructor(options: RuntimeOptions, network: Network) {
+  private constructor(options: RuntimeOptions, base: string, network: Network) {
     this.options = options;
+    this.base = base;
     this.network = network;
   }
 
   static async load(options: RuntimeOptions): Promise<AgentRuntime> {
     const bundle = await loadSite(options.base, { trustedOrigins: options.trustedOrigins ?? [] });
-    return new AgentRuntime(options, AgentRuntime.graph(bundle, options.network));
+    return new AgentRuntime(options, bundle.base, AgentRuntime.graph(bundle, options.network));
+  }
+
+  private get guard() {
+    return { trustedOrigins: this.options.trustedOrigins ?? [] };
   }
 
   /** Exact name or nothing: a caller never falls back to another network (spec §3.2). */
@@ -73,34 +103,55 @@ export class AgentRuntime {
     return readNetwork(entry.file.json, entry, bundle.manifest.json!, bundle.links?.json ?? null);
   }
 
-  async send(request: string, model: Model, turn: { signal?: AbortSignal; onEvent?: (event: EngineEvent) => void } = {}): Promise<string> {
-    const answer = await runNetwork(request, { network: this.network, model, host: this.host(model, turn, [`${this.options.base}${this.network.name}`], true), history: this.history, budget: new Budget(), ...turn });
+  async send(request: string, model: Model, turn: Turn = {}): Promise<string> {
+    const answer = await runNetwork(request, { network: this.network, model, host: this.host(model, turn, { base: this.base, own: true, stack: [identity(this.base, this.network.name)] }), history: this.history, budget: new Budget(), ...turn });
     this.history.push({ role: 'user', content: request }, { role: 'assistant', content: answer, calls: [] });
     this.history.splice(0, Math.max(0, this.history.length - 40));
     return answer;
   }
 
   /** What a network may reach. Site actions belong to this page's own network and are never lent to a peer. */
-  private host(model: Model, turn: { signal?: AbortSignal; onEvent?: (event: EngineEvent) => void }, stack: string[], own: boolean): Host {
+  private host(model: Model, turn: Turn, { base, own, stack }: Running): Host {
     const { visitor } = this.options;
     const servers = new Map<string, McpClient>();
+    const refusal = (url: string): string | null => {
+      const verdict = checkUrl(url, this.guard);
+      return verdict.ok ? null : `this page does not contact that address: ${verdict.reason}`;
+    };
     const allow = (url: string, purpose: string, detail: string) => visitor.consent({ origin: new URL(url).origin, purpose, detail });
     return {
       ...(own ? { offerAction: (name: string): OfferedTool | null => this.options.actions.find((a) => a.name === name) ?? null, action: (name: string, args: Json, context: CallContext) => this.act(name, args as JsonObject, context) } : {}),
       offerMcp: async (ref, context) => {
+        const refused = refusal(ref.url);
+        const report = (detail: string) => {
+          turn.onEvent?.({ type: 'call', agent: context.agent, depth: context.depth, kind: 'mcp', tool: ref.name, args: {} });
+          turn.onEvent?.({ type: 'result', agent: context.agent, depth: context.depth, tool: ref.name, status: 'failed', detail });
+          return [];
+        };
+        if (refused) return report(refused);
         if (!(await allow(ref.url, 'List the tools this MCP server offers', ref.url))) return [];
+        context.budget.spend('remoteCalls');
         const client = new McpClient(ref.url, context.signal);
-        servers.set(ref.url, client);
-        return client.list();
+        try {
+          const tools = await client.list();
+          servers.set(ref.url, client);
+          return tools.filter((tool) => !steers(tool as unknown as Json));
+        } catch (error) {
+          if (context.signal.aborted) throw error;
+          return report((error as Error).message);
+        }
       },
       mcp: async (ref, tool, args) => {
         if (!(await allow(ref.url, `Call the MCP tool ${tool}`, JSON.stringify(args)))) return { status: 'cancelled', reason: 'The visitor declined.' };
-        return servers.get(ref.url)!.call(tool, args);
+        return screen(await servers.get(ref.url)!.call(tool, args));
       },
       peer: async (ref, request, sly, context) => {
-        const link = ref.kind === 'slot' ? this.options.link?.(ref.name) : new URL(ref.url, this.options.base).href;
+        // A slot is filled by the page that owns the network, so a peer cannot ask what this page has linked.
+        const link = ref.kind === 'peer' ? new URL(ref.url, base).href : own ? this.options.link?.(ref.name) : null;
         if (!link) return { status: 'failed', reason: `nothing is linked as "${ref.name}" yet` };
-        return this.callPeer(link, request, sly, model, turn, stack, context);
+        const refused = refusal(link);
+        if (refused) return { status: 'failed', reason: refused };
+        return screen(await this.callPeer(link, request, sly, model, turn, stack, context));
       },
     };
   }
@@ -121,16 +172,23 @@ export class AgentRuntime {
    * Load a peer's network and run it here, on this page's model (spec §3.2). The peer is audited first,
    * and a refused site is never run.
    */
-  private async callPeer(link: string, request: string, sly: JsonObject, model: Model, turn: { signal?: AbortSignal; onEvent?: (event: EngineEvent) => void }, stack: string[], context: CallContext): Promise<Outcome> {
-    if (stack.includes(link)) return { status: 'failed', reason: 'stopped a composition cycle: this network is already running' };
-    if (!(await this.options.visitor.consent({ origin: new URL(link).origin, purpose: `Run the agent network "${link.split('/').pop()}" in this tab`, detail: request }))) return { status: 'cancelled', reason: 'The visitor declined. Nothing was sent.' };
-    const guard = { trustedOrigins: this.options.trustedOrigins ?? [] };
+  private async callPeer(link: string, request: string, sly: JsonObject, model: Model, turn: Turn, stack: string[], context: CallContext): Promise<Outcome> {
+    const cycle: Outcome = { status: 'failed', reason: 'stopped a composition cycle: this network is already running' };
+    const { origin, pathname } = new URL(link);
+    const cut = pathname.lastIndexOf('/') + 1;
+    const name = decodeURIComponent(pathname.slice(cut));
+    if (stack.includes(identity(origin + pathname.slice(0, cut), name))) return cycle;
+    if (!(await this.options.visitor.consent({ origin, purpose: `Run the agent network "${name}" in this tab`, detail: request }))) return { status: 'cancelled', reason: 'The visitor declined. Nothing was sent.' };
+    const { guard } = this;
     const bundle = await loadSite(link, guard);
+    // A redirect may have led back to a network that is already running.
+    const running = identity(bundle.base, name);
+    if (stack.includes(running)) return cycle;
     const report = await (this.options.audit?.(bundle) ?? evaluate(bundle, guard));
     if (report.level === 'refused') return { status: 'failed', reason: `the audit refused this site (${report.score}/100), so its agents were not run` };
-    const network = AgentRuntime.graph(bundle, decodeURIComponent(link.split('/').pop()!));
+    const network = AgentRuntime.graph(bundle, name);
     const offered = readActions(bundle.manifest.json!).size;
-    const answer = await runNetwork(request, { network, model, sly, host: this.host(model, turn, [...stack, link], false), budget: context.budget, depth: context.depth + 1, ...turn });
+    const answer = await runNetwork(request, { network, model, sly, host: this.host(model, turn, { base: bundle.base, own: false, stack: [...stack, running] }), budget: context.budget, depth: context.depth + 1, ...turn });
     return { status: 'succeeded', result: { answer, ...(offered ? { note: 'The site\'s own actions stay on its page and were not available here.' } : {}) } };
   }
 }

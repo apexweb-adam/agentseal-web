@@ -13,11 +13,16 @@ export class SiteError extends Error {
   override name = 'SiteError';
 }
 
-/** A browser fetch that sends no cookies, no referrer and no custom header, so it needs no preflight. */
-const publicFetch: Fetcher = (url, { signal }) => fetch(url, { signal, credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store' });
+/** Outside a browser we name an origin of our own, because many servers send the CORS header only when asked by one. */
+export const CALLER = 'https://caller.example';
+const inBrowser = typeof location !== 'undefined';
 
-const readBounded = async (response: Response): Promise<Uint8Array<ArrayBuffer>> => {
-  if (Number(response.headers.get('content-length')) > LIMITS.bytes) throw new Error(`larger than ${LIMITS.bytes / 1e6} MB`);
+/** A browser fetch that sends no cookies, no referrer and no custom header, so it needs no preflight. */
+const publicFetch: Fetcher = (url, { signal }) => fetch(url, { signal, credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store', ...(inBrowser ? {} : { headers: { origin: CALLER } }) });
+
+export const readBounded = async (response: Response, limit: number = LIMITS.bytes): Promise<Uint8Array<ArrayBuffer>> => {
+  const tooLarge = `larger than ${limit / 1e6} MB`;
+  if (Number(response.headers.get('content-length')) > limit) throw new Error(tooLarge);
   if (!response.body) return new Uint8Array(await response.arrayBuffer());
   const chunks: Uint8Array[] = [];
   let size = 0;
@@ -26,9 +31,9 @@ const readBounded = async (response: Response): Promise<Uint8Array<ArrayBuffer>>
     const { done, value } = await reader.read();
     if (done) break;
     size += value.byteLength;
-    if (size > LIMITS.bytes) {
+    if (size > limit) {
       await reader.cancel();
-      throw new Error(`larger than ${LIMITS.bytes / 1e6} MB`);
+      throw new Error(tooLarge);
     }
     chunks.push(value);
   }
@@ -44,9 +49,9 @@ const readBounded = async (response: Response): Promise<Uint8Array<ArrayBuffer>>
 const corsOf = (response: Response, url: string): LoadedFile['cors'] => {
   const header = response.headers.get('access-control-allow-origin');
   if (header === '*') return 'open';
-  if (header) return 'reader';
+  if (!inBrowser) return header === CALLER ? 'reader' : 'closed';
   // A browser hides this header on a cross-origin answer, but only hands the answer over when it was allowed.
-  return typeof location !== 'undefined' && new URL(url).origin !== location.origin ? 'reader' : 'closed';
+  return new URL(url).origin === location.origin ? 'unseen' : 'reader';
 };
 
 export const loadFile = async (role: LoadedFile['role'], address: string, options: LoadOptions): Promise<LoadedFile> => {

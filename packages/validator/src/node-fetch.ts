@@ -3,7 +3,7 @@ import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import { Readable } from 'node:stream';
 import { addressProblem, checkUrl } from './guard.ts';
-import type { Fetcher } from './load.ts';
+import { CALLER, type Fetcher } from './load.ts';
 
 const MAX_REDIRECTS = 5;
 
@@ -22,7 +22,7 @@ export const guardedFetch = (trustedOrigins: readonly string[] = []): Fetcher =>
       const send = url.protocol === 'http:' ? httpRequest : httpsRequest;
       const req = send(url, {
         signal,
-        headers: { accept: 'application/json', origin: 'https://caller.example', 'user-agent': 'agentseal-validator/1.0' },
+        headers: { accept: 'application/json', origin: CALLER, 'user-agent': 'agentseal-validator/1.0' },
         lookup: (host, options, callback) =>
           lookup(host, { ...options, all: true }, (error, found) => {
             if (error) return callback(error, '', 0);

@@ -2,14 +2,16 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 import { auditSite, createIssuer, importIssuer, issuePassport, verifyPassport, verifySignature, visible, type AuditReport } from './index.ts';
-import { normalizeInput } from './load.ts';
+import { normalizeInput, readBounded } from './load.ts';
 import { guardedFetch } from './node-fetch.ts';
 
 const USAGE = `agentseal <command>
 
   check <url> [--json] [--min <score>]     Audit an agentic website. Exits 1 when it is refused or under --min.
   seal <url> --key <file> [--out <file>]   Audit, then sign a passport.
-  verify <file|url> [--offline]            Check a passport and recompute its score from the live site.
+  verify <file|url> [--site <url>] [--offline]
+                                           Check a passport and recompute its score from the live site.
+                                           It must be for --site, or for the site it was downloaded from.
   keygen <file>                            Make an ES256 signing key, readable only by you.
 
   --local   Allow http and private addresses for the site you name. Use it on your own machine.
@@ -30,10 +32,16 @@ const print = (report: AuditReport): void => {
   console.log(`\nfetch ${fetchMs.toFixed(0)} ms, validate ${validateMs.toFixed(1)} ms, handshake ${handshakeMs.toFixed(1)} ms`);
 };
 
+const download = async (url: string, fetch: ReturnType<typeof guardedFetch>): Promise<string> => {
+  const response = await fetch(url, { signal: AbortSignal.timeout(10_000) });
+  if (!response.ok) throw new Error(`${url} answered ${response.status}`);
+  return new TextDecoder().decode(await readBounded(response, 100_000));
+};
+
 const main = async (): Promise<number> => {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
-    options: { json: { type: 'boolean' }, local: { type: 'boolean' }, offline: { type: 'boolean' }, min: { type: 'string' }, key: { type: 'string' }, out: { type: 'string' }, help: { type: 'boolean', short: 'h' } },
+    options: { json: { type: 'boolean' }, local: { type: 'boolean' }, offline: { type: 'boolean' }, min: { type: 'string' }, key: { type: 'string' }, out: { type: 'string' }, site: { type: 'string' }, help: { type: 'boolean', short: 'h' } },
   });
   const [command, target] = positionals;
   if (values.help || !command || !target) {
@@ -66,11 +74,18 @@ const main = async (): Promise<number> => {
       return 0;
     }
     case 'verify': {
-      const remote = /^https?:/i.test(target);
-      const jwt = remote ? await (await optionsFor(target).fetch(target, { signal: AbortSignal.timeout(10_000) })).text() : await readFile(target, 'utf8');
+      const published = /^(https?:\/\/.+\/)\.well-known\/agent-passport\.jwt$/i.exec(target)?.[1];
+      const named = values.site ? normalizeInput(values.site) : published;
+      const site = named && new URL(named).href.replace(/\/?$/, '/');
+      const jwt = /^https?:/i.test(target) ? await download(target, optionsFor(target).fetch) : await readFile(target, 'utf8');
       const signed = await verifySignature(jwt);
-      const subject = signed.claims?.credentialSubject as { id?: string } | undefined;
-      const result = values.offline || signed.verdict !== 'valid' ? signed : await verifyPassport(jwt, optionsFor(subject?.id ?? ''));
+      if (values.local && !site && !values.offline) throw new Error('verify --local needs --site <url>, so a passport cannot pick a private address for you');
+      // Private addresses open up only for the site you named, never for one the passport names.
+      const guard = site ? optionsFor(site) : { trustedOrigins: [], fetch: guardedFetch() };
+      const result = values.offline || signed.verdict !== 'valid' ? signed : await verifyPassport(jwt, { ...guard, ...(site ? { site } : {}) });
+      const subject = signed.claims?.credentialSubject as { id?: unknown } | undefined;
+      if (values.offline && site && subject?.id !== site) throw new Error(`this passport is not for ${site}`);
+      if (typeof subject?.id === 'string') console.log(`Passport for ${visible(subject.id)}\n`);
       for (const step of result.steps) console.log(`${step.ok ? MARK.pass : MARK.fail}  ${step.label.padEnd(10)} ${visible(step.detail)}`);
       console.log(`\n${result.verdict}${values.offline ? ' (signature and dates only; the score was not recomputed)' : ''}`);
       return result.verdict === 'valid' ? 0 : 1;
