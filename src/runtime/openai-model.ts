@@ -1,5 +1,8 @@
 import type { Message, Model, ToolCall } from '../../packages/validator/src/index.ts';
 
+/** Each streamed word arrives in some 200 bytes of wrapping, so a long answer needs more room than a site file. */
+const ROUTER_BYTES = 16_000_000;
+
 export interface Router {
   baseUrl: string;
   key: string;
@@ -22,9 +25,17 @@ interface Delta {
   tool_calls?: { index?: number; id?: string; function?: { name?: string; arguments?: string } }[];
 }
 
-/** Yield each `data:` payload of a server-sent event stream. */
-export async function* sse(body: ReadableStream<Uint8Array>): AsyncGenerator<string> {
-  const reader = body.pipeThrough(new TextDecoderStream() as unknown as ReadableWritablePair<string, Uint8Array>).getReader();
+/** Yield each `data:` payload of a server-sent event stream, which may hold `limit` bytes in all. */
+export async function* sse(body: ReadableStream<Uint8Array>, limit: number): AsyncGenerator<string> {
+  let bytes = 0;
+  const counted = new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, controller) {
+      bytes += chunk.byteLength;
+      if (bytes > limit) controller.error(new Error(`The answer is larger than ${limit / 1e6} MB.`));
+      else controller.enqueue(chunk);
+    },
+  });
+  const reader = body.pipeThrough(counted).pipeThrough(new TextDecoderStream() as unknown as ReadableWritablePair<string, Uint8Array>).getReader();
   let buffer = '';
   for (;;) {
     const { done, value } = await reader.read();
@@ -89,7 +100,7 @@ export const openAiModel = (router: Router): Model => async ({ messages, tools, 
     const body = (await response.json()) as { choices?: { message?: Delta }[] };
     take(body.choices?.[0]?.message ?? {});
   } else if (response.body) {
-    for await (const data of sse(response.body)) {
+    for await (const data of sse(response.body, ROUTER_BYTES)) {
       if (data === '[DONE]') break;
       const chunk = JSON.parse(data) as { choices?: { delta?: Delta }[]; error?: { message?: string } };
       if (chunk.error) throw new Error(`The model stopped: ${chunk.error.message ?? 'no reason given'}`);

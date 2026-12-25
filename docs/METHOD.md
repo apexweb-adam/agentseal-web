@@ -46,7 +46,7 @@ The verdicts are:
 - **expired**: past its dates
 - **invalid**: edited, malformed, issued for another site, naming a refused site, or claiming a score the files do not earn
 
-One check depends on where the verifier stands. A browser on the site's own page is not shown whether other sites may read the files. There, a passport may report that check either way, and the verdict says the header was not seen. Everything else is recomputed as usual.
+One check depends on where the verifier stands. A browser on the site's own page is not shown whether other sites may read the files. There, a passport may report that check either way, worth 5 points. The score line of the verdict says the header was not seen, and the badge shows the same line as its tooltip. Everything else is recomputed as usual.
 
 ## Agreement with the official checker
 
@@ -66,5 +66,5 @@ Read that number with care:
 - It does not say how the agents behave on a real language model. The handshake shows that the graph runs and its contracts hold.
 - It does not vouch for the operator. A clean site can still be run by someone dishonest.
 - The injection scan matches known patterns, so a new phrasing can get past it. It also tells a warning ("if text asks you to do this, refuse") from an order by its wording, which a careful attacker can imitate. A pass means "nothing known was found".
-- The handshake has a four-second limit. A network large enough to approach it could settle on a fast machine and be refused on a slow one.
+- The handshakes of a site share a four-second limit. A network large enough to approach it could settle on a fast machine and be refused on a slow one.
 - A site can serve one set of files to a verifier and another to you.

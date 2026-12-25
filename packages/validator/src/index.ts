@@ -4,8 +4,8 @@ export type { CallContext, EngineEvent, Host, Limits, Message, Model, ModelReply
 export { addressProblem, checkUrl } from './guard.ts';
 export { runHandshake, transition } from './handshake.ts';
 export type { HandshakeResult, HandshakeState, HandshakeStep } from './handshake.ts';
-export { b64url, parseUntrusted, sha256 } from './json.ts';
-export { loadFile, loadSite, readBounded, SiteError } from './load.ts';
+export { b64url, LIMITS, parseUntrusted, sha256 } from './json.ts';
+export { loadFile, loadSite, readBounded, siteFolder, SiteError } from './load.ts';
 export type { Fetcher, LoadOptions } from './load.ts';
 export { readActions, readNetwork } from './network.ts';
 export type { ActionContract, Effect, Network, Ref } from './network.ts';
@@ -13,6 +13,6 @@ export { createIssuer, decodePassport, importIssuer, issuePassport, subjectOf, v
 export type { Issued, Issuer, Verification, VerifyStep } from './passport.ts';
 export { applyFixes, draftRepair } from './repair.ts';
 export type { Repair } from './repair.ts';
-export { scanSecret, scanText, visible } from './scan.ts';
+export { scanSecret, scanText, steersModel, visible } from './scan.ts';
 export { manifestSchema, networkSchema, validateSchema } from './schema.ts';
 export * from './types.ts';

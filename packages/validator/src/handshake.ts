@@ -77,7 +77,7 @@ const probeContract = (tool: string, published: JsonObject): { probe: ContractPr
   return { probe: { tool, acceptsValid: validateSchema(args, schema).length === 0, rejectsInvalid: rejects }, args };
 };
 
-export const runHandshake = async (network: Network, actions: Map<string, ActionContract>): Promise<HandshakeResult> => {
+export const runHandshake = async (network: Network, actions: Map<string, ActionContract>, started = performance.now()): Promise<HandshakeResult> => {
   let state: HandshakeState = 'idle';
   const transcript: HandshakeStep[] = [];
   const agentsRun = new Set<string>();
@@ -101,7 +101,7 @@ export const runHandshake = async (network: Network, actions: Map<string, Action
   note('offer', front.name, `Offers ${front.refs.length} ${front.refs.length === 1 ? 'capability' : 'capabilities'}`);
 
   // Large honest networks need room; the caps still bound a hostile one.
-  const budget = new Budget({ depth: 12, agentRuns: 400, toolCalls: 1200, remoteCalls: 200, steps: 4, history: 0, elapsedMs: 4000 });
+  const budget = new Budget({ depth: 12, agentRuns: 400, toolCalls: 1200, remoteCalls: 200, steps: 4, history: 0, elapsedMs: 4000 }, started);
   const probed = new Set<string>();
   // The scripted model gives each agent one pass: call every tool once, then answer.
   const model: Model = async ({ agent, tools, messages }) => {

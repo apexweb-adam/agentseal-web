@@ -53,16 +53,16 @@ export const eachString = (value: Json, visit: (text: string, path: Path, isKey:
 export const canonical = (value: Json): string =>
   JSON.stringify(value, (_, v: Json) => (isObject(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1))) : v));
 
-/** Count the values in a tree, giving up past `limit`. */
-export const countNodes = (value: Json, limit: number): number => {
-  let nodes = 0;
+/** Weigh a tree by its values and the length of its text, giving up past `limit`. */
+export const weigh = (value: Json, limit: number): number => {
+  let weight = 0;
   const stack: Json[] = [value];
-  while (stack.length && nodes <= limit) {
+  while (stack.length && weight <= limit) {
     const item = stack.pop()!;
-    nodes++;
+    weight += typeof item === 'string' ? 1 + item.length / 64 : 1;
     if (item !== null && typeof item === 'object') for (const child of Object.values(item)) stack.push(child as Json);
   }
-  return nodes;
+  return weight;
 };
 
 export const b64url = {

@@ -2,7 +2,7 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 import { auditSite, createIssuer, importIssuer, issuePassport, verifyPassport, verifySignature, visible, type AuditReport } from './index.ts';
-import { normalizeInput, readBounded } from './load.ts';
+import { normalizeInput, readBounded, siteFolder } from './load.ts';
 import { guardedFetch } from './node-fetch.ts';
 
 const USAGE = `agentseal <command>
@@ -74,18 +74,22 @@ const main = async (): Promise<number> => {
       return 0;
     }
     case 'verify': {
-      const published = /^(https?:\/\/.+\/)\.well-known\/agent-passport\.jwt$/i.exec(target)?.[1];
-      const named = values.site ? normalizeInput(values.site) : published;
-      const site = named && new URL(named).href.replace(/\/?$/, '/');
-      const jwt = /^https?:/i.test(target) ? await download(target, optionsFor(target).fetch) : await readFile(target, 'utf8');
+      const remote = /^https?:/i.test(target);
+      // Whatever follows the path, a passport in a site's .well-known folder is that site's claim about itself.
+      const published = remote && /^(.*\/)\.well-known\//.exec(new URL(target).pathname)?.[1];
+      const site = values.site ? siteFolder(normalizeInput(values.site)) : published ? new URL(published, target).href : undefined;
+      const jwt = remote ? await download(target, optionsFor(target).fetch) : await readFile(target, 'utf8');
       const signed = await verifySignature(jwt);
       if (values.local && !site && !values.offline) throw new Error('verify --local needs --site <url>, so a passport cannot pick a private address for you');
       // Private addresses open up only for the site you named, never for one the passport names.
       const guard = site ? optionsFor(site) : { trustedOrigins: [], fetch: guardedFetch() };
       const result = values.offline || signed.verdict !== 'valid' ? signed : await verifyPassport(jwt, { ...guard, ...(site ? { site } : {}) });
       const subject = signed.claims?.credentialSubject as { id?: unknown } | undefined;
-      if (values.offline && site && subject?.id !== site) throw new Error(`this passport is not for ${site}`);
       if (typeof subject?.id === 'string') console.log(`Passport for ${visible(subject.id)}\n`);
+      if (values.offline && result.verdict === 'valid' && site && subject?.id !== site) {
+        result.verdict = 'invalid';
+        result.steps.push({ id: 'files', label: 'Site', ok: false, detail: `This passport was not issued to ${site}.` });
+      }
       for (const step of result.steps) console.log(`${step.ok ? MARK.pass : MARK.fail}  ${step.label.padEnd(10)} ${visible(step.detail)}`);
       console.log(`\n${result.verdict}${values.offline ? ' (signature and dates only; the score was not recomputed)' : ''}`);
       return result.verdict === 'valid' ? 0 : 1;

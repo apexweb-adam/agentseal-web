@@ -1,4 +1,4 @@
-import { isObject, list, parseUntrusted, readBounded, text, type Json, type OfferedTool, type Outcome } from '../../packages/validator/src/index.ts';
+import { isObject, LIMITS, list, parseUntrusted, readBounded, text, type Json, type OfferedTool, type Outcome } from '../../packages/validator/src/index.ts';
 import { sse } from './openai-model.ts';
 
 interface Reply {
@@ -34,7 +34,7 @@ export class McpClient {
     if (!response.ok) throw new Error(`the MCP server answered ${response.status}`);
     if (notify) return {};
     if (response.headers.get('content-type')?.includes('event-stream') && response.body) {
-      for await (const data of sse(response.body)) {
+      for await (const data of sse(response.body, LIMITS.bytes)) {
         const event = parseUntrusted(data);
         if (event.ok && event.value.id === id) return event.value as Reply;
       }

@@ -100,6 +100,17 @@ describe('Agent Passport', () => {
     expect((await verifySignature(await signRaw(claims, { cty: 'JWT' }))).verdict).toBe('invalid');
   });
 
+  it('refuses claims nested too deep to read, without crashing', async () => {
+    const { claims } = await issue();
+    const subject = JSON.stringify(claims.credentialSubject).replace(/}$/, `,"x":${'['.repeat(3000)}${']'.repeat(3000)}}`);
+    const { did, privateKey } = await createIssuer();
+    const { credentialSubject: _, ...rest } = claims;
+    const text = JSON.stringify({ ...rest, issuer: did }).replace(/}$/, `,"credentialSubject":${subject}}`);
+    const body = `${encode({ alg: 'ES256', typ: 'vc+jwt', cty: 'vc', kid: `${did}#0` })}.${b64url.encode(new TextEncoder().encode(text))}`;
+    const jwt = `${body}.${b64url.encode(new Uint8Array(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, privateKey, new TextEncoder().encode(body))))}`;
+    expect((await verifyPassport(jwt, serveFiles(sample('meridian').files))).verdict).toBe('invalid');
+  });
+
   it('holds whatever order another tool writes its properties in', async () => {
     const { claims, site } = await issue();
     const reversed = (v: unknown): unknown => (Array.isArray(v) ? v.map(reversed) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).reverse().map(([k, x]) => [k, reversed(x)])) : v);

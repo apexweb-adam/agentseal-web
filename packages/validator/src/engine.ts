@@ -79,11 +79,13 @@ export class BudgetError extends Error {
 /** Shared by every agent and peer in one turn, so composition cannot multiply the allowance. */
 export class Budget {
   private used = { agentRuns: 0, toolCalls: 0, remoteCalls: 0 };
-  private readonly started = performance.now();
+  private readonly started: number;
   readonly limits: Limits;
 
-  constructor(limits: Limits = DEFAULT_LIMITS) {
+  /** Pass an earlier `started` to make several runs share one time limit. */
+  constructor(limits: Limits = DEFAULT_LIMITS, started = performance.now()) {
     this.limits = limits;
+    this.started = started;
   }
 
   tick(): void {

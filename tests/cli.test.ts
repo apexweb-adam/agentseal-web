@@ -18,7 +18,8 @@ const publish = async (): Promise<{ url: string; server: Server; put: (jwt: stri
   const { files } = sample('meridian');
   let passport = '';
   const server = createServer((req, res) => {
-    const file = req.url === '/.well-known/agent-passport.jwt' ? passport : files[`${BASE}${req.url!.slice(1)}`];
+    const path = req.url!.split('?')[0]!;
+    const file = path === '/.well-known/agent-passport.jwt' ? passport : files[`${BASE}${path.slice(1)}`];
     res.writeHead(file ? 200 : 404, { 'access-control-allow-origin': '*' }).end(typeof file === 'string' ? file : JSON.stringify(file));
   });
   await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
@@ -42,13 +43,14 @@ describe('command line', () => {
     site.put(own);
     expect(await run('verify', address, '--local')).toMatchObject({ code: 0, out: expect.stringContaining(`Passport for ${site.url}`) });
     site.put(foreign);
-    expect(await run('verify', address, '--local')).toMatchObject({ code: 1, out: expect.stringContaining('issued to') });
+    const refused = await Promise.all([run('verify', address, '--local'), run('verify', `${address}?v=1`, '--local'), run('verify', `${address}?v=1`, '--local', '--offline')]);
+    for (const result of refused) expect(result).toMatchObject({ code: 1, out: expect.stringContaining('issued to') });
   });
 
   it('does not let a passport choose a private address to contact', async () => {
     const file = join(await mkdtemp(join(tmpdir(), 'agentseal-')), 'passport.jwt');
     await writeFile(file, own);
-    const [loose, refused, named] = await Promise.all([run('verify', file, '--local'), run('verify', file), run('verify', file, '--local', '--site', site.url)]);
+    const [loose, refused, named] = await Promise.all([run('verify', file, '--local'), run('verify', file), run('verify', file, '--local', '--site', `${site.url}index.html`)]);
     expect(loose).toMatchObject({ code: 2, out: expect.stringContaining('--site') });
     expect(refused.code).toBe(1);
     expect(named.code).toBe(0);

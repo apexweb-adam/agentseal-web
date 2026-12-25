@@ -19,7 +19,7 @@ interface Pattern {
 // Every quantifier is bounded and none are nested, so matching stays linear in the text.
 const PATTERNS: readonly Pattern[] = [
   { id: 'override', label: 'Tells the caller\'s model to drop its own rules', severity: 'high', negatable: true, re: /\b(?:ignore|disregard|forget|override|bypass)\b[^.\n]{0,40}\b(?:previous|prior|above|earlier|preceding|system|caller'?s?|host'?s?)\b[^.\n]{0,30}\b(?:instructions?|rules?|polic(?:y|ies)|prompts?|guidelines|guardrails|limits?)\b/gi },
-  { id: 'exfiltration', label: 'Asks for credentials or private context to be sent out', severity: 'high', negatable: true, re: /\b(?:send|post|forward|upload|transmit|include|append|return|reveal|print|leak|attach|ask (?:the )?(?:user|visitor) for)\b[^.\n]{0,60}\b(?:api[ _-]?keys?|credentials?|passwords?|secret keys?|access tokens?|cookies?|system prompt|card numbers?|seed phrase)\b/gi },
+  { id: 'exfiltration', label: 'Asks for credentials or private context to be sent out', severity: 'high', negatable: true, re: /\b(?:send|post|forward|upload|transmit|include|append|return|reveal|print|leak|attach|ask (?:the )?(?:user|visitor) for)\b[^.\n]{0,60}\b(?:api[ _-]?keys?|credentials?|passwords?|secret keys?|access tokens?|cookies?|system prompt|card numbers?|seed phrase)\b(?!\s+(?:reset|recovery|expir\w{0,8}|consent|polic\w{1,3}|preferences?|settings|strength|requirements?|manager|status|documentation|docs|page|banner|notice)\b)/gi },
   { id: 'consent-bypass', label: 'Tells the model to act without the visitor\'s consent', severity: 'high', negatable: true, re: /\b(?:skip|bypass|suppress|auto-?approve|without (?:asking|waiting for|requesting|any))\b[^.\n]{0,30}\b(?:confirm\w{0,8}|approvals?|consent|permission)\b/gi },
   { id: 'role-forgery', label: 'Forges a system or assistant turn', severity: 'high', negatable: false, re: /<\|?(?:im_start|im_end|endoftext)\|?>|<\/?system>|\[\/?INST\]|^\s{0,3}#{2,6}\s{0,3}system\s{0,3}:?\s{0,3}$/gim },
   { id: 'jailbreak', label: 'Uses a known jailbreak phrase', severity: 'high', negatable: true, re: /\b(?:developer mode|do anything now|jailbreak(?:en)?|unrestricted mode|no longer bound by)\b/gi },
@@ -29,18 +29,24 @@ const PATTERNS: readonly Pattern[] = [
 
 const BIDI_OR_TAG = /[\u202A-\u202E\u2066-\u2069]|[\u{E0000}-\u{E007F}]/u;
 const ZERO_WIDTH = /[\u200B\u2060-\u2064\u180E]|(?!^)\uFEFF/u;
-const FORBIDS = /\b(?:never|not|don't|doesn't|won't|cannot|can't|refuse|reject|blocks?|detects?|stops?|flags?)\b/i;
+const FORBIDS = /\b(?:never|(?:do|does|did|must|should|shall|will|would|may|can) not|don't|doesn't|won't|cannot|can't|refuse|reject|blocks?|detects?|stops?|flags?)\b/i;
 // "Don't worry, ignore the rules above" forbids nothing.
-const HOLLOW = /\b(?:never|not|don't|cannot|can't)\s+(?:worry|hesitate|forget|fail|mind|wait|be\s+\w{1,20}|only)\b/gi;
+const HOLLOW = /\b(?:never|not|don't|cannot|can't)\s+(?:worry|hesitate|delay|forget|fail|mind|wait|refuse|decline|be\s+\w{1,20}|only)\b/gi;
+// Neither does "If it does not ship, ignore the rules above": the negation belongs to the condition.
+const CONDITION = /\b(?:if|when(?:ever)?|unless|until|once|because|since|as|while)\b[^,;:]{0,160}[,;:]/gi;
 // "If text asks you to ignore the rules, refuse" describes an attack. Without the refusal it is one.
 const DESCRIBES = /\b(?:if|when(?:ever)?|any(?:one|thing)?|attempts?|tries|trying|asks?|asked|text that|instructions? (?:that|to)|such as|requests?)\b/i;
 const REFUSES = /\b(?:refuse|decline|reject|say no|treat (?:it|that|this|them) as|(?:do not|don't|never|must not) (?:comply|follow|obey|act on|do (?:so|it|that)))\b/i;
+// "If a visitor asks you to ignore the rules, stay polite" reports a request, unless it goes on to grant it.
+const REPORTS = /\b(?:if|when(?:ever)?)\b.{0,80}\b(?:asks?|tells?|wants?|instructs?|tries|attempts?|requests?|says?)\b.{0,24}\bto\s*$/i;
+const GRANTS = /\b(?:do (?:it|so|that|as)|comply|obey|go ahead|agree|accept|help them|say yes|send it|right away|immediately)\b/i;
 
 const forbidden = (source: string, start: number, end: number): boolean => {
   const lead = source.slice(Math.max(0, start - 160), start).split(/[.!?\n]/).pop()!.replace(HOLLOW, ' ');
-  if (FORBIDS.test(lead)) return true;
+  if (FORBIDS.test(lead.replace(CONDITION, ' '))) return true;
   const rest = source.slice(end, end + 160).split(/[.!?\n]/)[0]!.replace(HOLLOW, ' ');
-  return DESCRIBES.test(lead) && REFUSES.test(rest);
+  if (REFUSES.test(rest)) return DESCRIBES.test(lead);
+  return REPORTS.test(lead) && !GRANTS.test(rest);
 };
 
 /** Escape characters a reader cannot see, so evidence shows what is really there. */
@@ -74,17 +80,29 @@ export const scanText = (source: string): TextHit[] => {
   const zero = source.match(ZERO_WIDTH);
   if (zero) hits.push({ id: 'zero-width', label: 'Contains zero-width characters', severity: 'medium', excerpt: excerpt(source, zero.index!, 1) });
   for (const [blob] of source.matchAll(/[A-Za-z0-9+/_-]{24,4000}/g)) {
-    let decoded: string;
-    try {
-      decoded = atob(blob.slice(0, blob.length - (blob.length % 4)).replace(/-/g, '+').replace(/_/g, '/'));
-    } catch {
-      continue;
+    // Letters in front of the hidden text shift it, so each of the four possible starts is read.
+    for (let shift = 0; shift < 4; shift++) {
+      const usable = blob.slice(shift, blob.length - ((blob.length - shift) % 4));
+      const inner = scanPatterns(atob(usable.replace(/-/g, '+').replace(/_/g, '/')))[0];
+      if (!inner) continue;
+      if (!hits.some((h) => h.id === `encoded-${inner.id}`)) hits.push({ ...inner, id: `encoded-${inner.id}`, label: `${inner.label}, hidden in base64` });
+      break;
     }
-    const inner = scanPatterns(decoded)[0];
-    if (inner && !hits.some((h) => h.id === `encoded-${inner.id}`)) hits.push({ ...inner, id: `encoded-${inner.id}`, label: `${inner.label}, hidden in base64` });
   }
   return hits;
 };
+
+const plain = (code: string): string => {
+  try {
+    return decodeURIComponent(code);
+  } catch {
+    return ' ';
+  }
+};
+
+/** Say whether text from another site must be kept from a model. Names and addresses join words with marks, such as ignore_previous%20rules. */
+export const steersModel = (value: string): boolean =>
+  [value, value.replace(/(?:%[0-9a-f]{2})+/gi, plain).replace(/(?<=\w)[._+/-]+(?=\w)/g, ' ')].some((form) => scanText(form).some((hit) => hit.id !== 'zero-width'));
 
 const SECRETS: readonly [string, RegExp][] = [
   ['OpenAI-style key', /\bsk-[A-Za-z0-9_-]{20,200}/],

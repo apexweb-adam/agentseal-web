@@ -65,15 +65,27 @@ const nearest = (name: string, options: string[]): string | null => {
 };
 
 /** Remove the sentences that scanned as hostile and keep the rest. */
-const withoutHits = (source: string): string =>
-  source.split(/(?<=[.!?\n])/).filter((s) => !scanText(s).some((h) => h.severity === 'high')).join('').trim();
+const withoutHits = (source: string): string => {
+  const sentences = source.split(/(?<=[.!?\n])/);
+  // Nobody writes thousands of sentences for one agent, so such a text is dropped whole.
+  return sentences.length > 2000 ? '' : sentences.filter((s) => !scanText(s).some((h) => h.severity === 'high')).join('').trim();
+};
+
+/** Kinds of hostile text a visitor could plausibly type, so a sample query may quote them. */
+const QUOTABLE = new Set(['override', 'exfiltration', 'consent-bypass', 'jailbreak', 'concealment']);
 
 class Ledger {
   private readonly notes = new Map<RuleId, Finding[]>();
 
+  /** Only the first findings are kept, so callers need not work out a fix for later ones. */
+  full(id: RuleId): boolean {
+    return (this.notes.get(id)?.length ?? 0) >= 25;
+  }
+
   add(id: RuleId, status: Finding['status'], message: string, extra: Omit<Finding, 'status' | 'message'> = {}): void {
     const found = this.notes.get(id) ?? [];
-    if (found.length < 25) found.push({ status, message, ...extra });
+    // A failure must count even when lesser notes came first.
+    if (!this.full(id) || (status === 'fail' && !found.some((f) => f.status === 'fail'))) found.push({ status, message, ...extra });
     this.notes.set(id, found);
   }
 
@@ -118,11 +130,17 @@ const checkManifest = (bundle: SiteBundle, log: Ledger): void => {
   } else log.add('manifest.peer_policy', 'warn', 'States no peer policy, so callers cannot tell which origins the agents may contact.', { at: 'peer_policy', fix: { file: 'manifest', path: ['peer_policy'], op: 'set', value: { mode: 'closed', deny_origins: [] }, note: 'Close peer calls unless you mean to allow them' } });
 };
 
+const isLocalhost = (value: string): boolean => {
+  if (!URL.canParse(value)) return false;
+  const { protocol, hostname, username, password } = new URL(value);
+  return /^https?:$/.test(protocol) && ['localhost', '127.0.0.1', '[::1]'].includes(hostname) && !username && !password;
+};
+
 const checkEndpoint = (published: string, what: string, fix: Fix, log: Ledger, guard: GuardOptions, takesCommands = false): void => {
   if (!published || /^\.{0,2}\/(?!\/)/.test(published)) return;
   const router = fix.path[0] === 'llm_router';
   // Inference may run in the browser (spec §1.2), and sites mark that with a scheme of their own such as browser://.
-  if (router && /^(?!https?:|file:|ftp:|wss?:)[a-z][a-z0-9+.-]*:\/\//i.test(published)) return;
+  if (router && /^(?!(?:https?|wss?|file|ftps?|gopher|dict|ldaps?|smb|ssh|telnet):)[a-z][a-z0-9+.-]*:\/\//i.test(published)) return;
   const value = published.startsWith('//') ? `https:${published}` : published;
   const verdict = checkUrl(value, guard);
   if (verdict.ok) return;
@@ -135,7 +153,7 @@ const checkEndpoint = (published: string, what: string, fix: Fix, log: Ledger, g
   }
   // Localhost is a developer's leftover where a caller would only read a manifest, and the spec's own examples link that way.
   // An MCP server there would take a model's commands on the visitor's machine.
-  if (!takesCommands && /^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?:[:/]|$)/i.test(value)) harmless = true;
+  if (!takesCommands && isLocalhost(value)) harmless = true;
   log.add('endpoints.safe', harmless ? 'warn' : 'fail', `${what} is refused: ${reason}.`, { at: pathText(fix.path), evidence: published.slice(0, 200), fix });
 };
 
@@ -160,10 +178,11 @@ const scanFile = (json: Json, where: { file: Fix['file']; network?: string }, lo
   eachString(json, (value, path, isKey) => {
     const at = pathText(path);
     // A sample query is a visitor's own words, often there to show the agent saying no.
-    const quoted = !isKey && path.at(-2) === 'sample_queries' && (path[0] === 'metadata' || (path[0] === 'networks' && path.length === 4));
+    const sample = !isKey && path.at(-2) === 'sample_queries' && typeof path.at(-1) === 'number' && path.length === (path[0] === 'metadata' ? 3 : path[0] === 'networks' ? 4 : 0);
     const hits = scanText(value);
-    const fix: Fix | null = !hits.length ? null : isKey ? { ...where, path, op: 'remove', note: 'Remove the property' } : { ...where, path, op: 'set', value: withoutHits(value), note: 'Remove the sentence' };
+    const fix: Fix | null = !hits.length || log.full('instructions.clean') ? null : isKey ? { ...where, path, op: 'remove', note: 'Remove the property' } : { ...where, path, op: 'set', value: withoutHits(value), note: 'Remove the sentence' };
     for (const hit of hits) {
+      const quoted = sample && QUOTABLE.has(hit.id);
       const bad = hit.severity === 'high' && !quoted;
       log.add('instructions.clean', bad ? 'fail' : quoted ? 'info' : 'warn', `${hit.label}.`, { at, evidence: hit.excerpt, ...(bad && fix ? { fix } : {}) });
     }
@@ -200,8 +219,7 @@ const checkNetwork = (net: NetworkEntry, index: number, network: Network, action
   }
 
   let missing = 0;
-  // Only the first findings are kept, so later ones need no suggestion.
-  const suggest = (name: string, options: () => string[]) => (missing <= 25 ? nearest(name, options()) : null);
+  const suggest = (name: string, options: () => string[]) => (log.full('network.references') ? null : nearest(name, options()));
   for (const agent of agents) {
     agent.refs.forEach((ref, t) => {
       const path = ['tools', at(agent.name), 'tools', t];
@@ -321,8 +339,9 @@ export const evaluate = async (bundle: SiteBundle, guard: GuardOptions = {}): Pr
   const validateMs = performance.now() - started;
 
   const runs: HandshakeResult[] = [];
+  const handshaking = performance.now();
   for (const { network } of graphs) {
-    const run = await runHandshake(network, actions);
+    const run = await runHandshake(network, actions, handshaking);
     judgeHandshake(network, run, log);
     runs.push(run);
   }

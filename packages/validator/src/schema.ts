@@ -1,5 +1,5 @@
 import { Validator, type Schema } from '@cfworker/json-schema';
-import { countNodes } from './json.ts';
+import { weigh } from './json.ts';
 import { isObject, list, text, type Json, type JsonObject } from './types.ts';
 
 const ORIGIN = 'https://apexweb-adam.github.io/agentseal-web/schema';
@@ -81,8 +81,10 @@ export const validateSchema = (value: Json, schema: JsonObject): SchemaProblem[]
   let result: ReturnType<Validator['validate']>;
   try {
     result = new Validator(schema as Schema, '2020-12', false).validate(value);
-  } catch {
-    // The library trusts keywords to have the right type. A published schema may hold anything.
+  } catch (error) {
+    // The library overflows the stack when it collects more than about 100,000 problems.
+    if (error instanceof RangeError) return [{ at: '(top)', message: 'Has too many problems to list.' }];
+    // It also trusts keywords to have the right type, and a published schema may hold anything.
     return [{ at: '(schema)', message: 'The schema is malformed, so nothing can be checked against it.' }];
   }
   if (result.valid) return [];
@@ -135,8 +137,8 @@ const typeOf = (schema: JsonObject): string => {
   return isObject(schema.properties) ? 'object' : 'string';
 };
 
-/** Checking costs up to schema size times value size, so both are capped. */
-const LIMIT = { schemaNodes: 4000, valueNodes: 400, stringLength: 20_000 } as const;
+/** Checking a value costs up to schema size times value size, so the product is capped too. */
+const LIMIT = { schema: 4000, value: 400, product: 200_000 } as const;
 
 export class SchemaTooLarge extends Error {
   override name = 'SchemaTooLarge';
@@ -144,17 +146,18 @@ export class SchemaTooLarge extends Error {
 
 /** Build the smallest value a schema should accept. The same schema always gives the same value. */
 export const synthesize = (schema: Json): Json => {
-  if (countNodes(schema, LIMIT.schemaNodes) > LIMIT.schemaNodes) throw new SchemaTooLarge('the schema is too large to test');
-  return build(schema, 0, { left: LIMIT.valueNodes });
+  const size = weigh(schema, LIMIT.schema);
+  if (size > LIMIT.schema) throw new SchemaTooLarge('the schema is too large to test');
+  return build(schema, 0, { left: Math.min(LIMIT.value, LIMIT.product / size) });
 };
 
 const build = (schema: Json, depth: number, room: { left: number }): Json => {
-  const spend = (nodes: number) => {
-    room.left -= nodes;
+  const spend = (weight: number) => {
+    room.left -= weight;
     if (room.left < 0) throw new SchemaTooLarge('the schema asks for a value too large to test');
   };
   const given = (value: Json): Json => {
-    spend(countNodes(value, LIMIT.valueNodes));
+    spend(weigh(value, LIMIT.value));
     return value;
   };
   spend(1);
@@ -190,7 +193,7 @@ const build = (schema: Json, depth: number, room: { left: number }): Json => {
       return null;
     default: {
       const min = Number(schema.minLength) || 0;
-      if (min > LIMIT.stringLength) throw new SchemaTooLarge('the schema asks for a text too long to test');
+      spend(min / 64);
       const max = typeof schema.maxLength === 'number' ? schema.maxLength : Infinity;
       return 'agentseal'.padEnd(min, '.').slice(0, Math.max(max, min));
     }

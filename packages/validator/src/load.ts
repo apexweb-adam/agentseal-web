@@ -9,6 +9,8 @@ export interface LoadOptions extends GuardOptions {
   timeoutMs?: number;
 }
 
+const SITE_BYTES = 2 * LIMITS.bytes;
+
 export class SiteError extends Error {
   override name = 'SiteError';
 }
@@ -84,12 +86,24 @@ export const loadFile = async (role: LoadedFile['role'], address: string, option
   }
 };
 
+const FILE = /\.(?:html?|json|jwt|php|aspx?|jsp)$/i;
+
+/** The folder an address names: `/shop`, `/shop/` and `/shop/index.html` are the same site. */
+export const siteFolder = (address: string, base?: string): string => {
+  const url = new URL(address, base);
+  const cut = url.pathname.lastIndexOf('/') + 1;
+  const last = url.pathname.slice(cut);
+  url.pathname = !last || FILE.test(last) ? url.pathname.slice(0, cut) : `${url.pathname}/`;
+  url.search = url.hash = '';
+  return url.href;
+};
+
 /** Folders that may hold the manifest for a typed address, and the network it names, if any (spec §3.2). */
 const candidates = (url: URL): { base: string; network: string | null }[] => {
   const path = url.pathname;
   const folder = `${url.origin}${path.slice(0, path.lastIndexOf('/') + 1)}`;
   const last = path.slice(path.lastIndexOf('/') + 1);
-  if (!last || last.includes('.')) return [{ base: folder, network: null }];
+  if (!last || FILE.test(last)) return [{ base: folder, network: null }];
   return [
     { base: folder, network: decodeURIComponent(last) },
     { base: `${folder}${last}/`, network: null },
@@ -125,6 +139,12 @@ export const loadSite = async (input: string, options: LoadOptions = {}): Promis
       loadFile('links', `${home}links.json`, options),
       ...usable.map((entry) => loadFile('network', resolveFile(text(entry.hocon), home), options)),
     ]);
+    // A manifest can list one large file twenty times, so the whole site shares an allowance.
+    let total = manifest.bytes + links.bytes;
+    for (const file of files) {
+      total += file.bytes;
+      if (total > SITE_BYTES && file.json) Object.assign(file, { json: null, text: '', error: `was skipped: the site's agent files add up to more than ${SITE_BYTES / 1e6} MB` });
+    }
     const networks: NetworkEntry[] = usable.map((entry, i) => ({ name: text(entry.name), frontMan: text(entry.front_man), file: files[i]!, entry }));
     return { base: home, manifest, links: links.status === 404 ? null : links, networks };
   }

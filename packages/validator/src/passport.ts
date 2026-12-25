@@ -6,7 +6,7 @@
  * score out again. A passport that claims more than the site earns fails, whoever signed it.
  */
 import { assumeClosed, auditSite, ENGINE } from './audit.ts';
-import { b64url, canonical, utf8 } from './json.ts';
+import { b64url, canonical, parseUntrusted, utf8 } from './json.ts';
 import type { LoadOptions } from './load.ts';
 import { isObject, list, text, type AuditReport, type JsonObject } from './types.ts';
 
@@ -79,8 +79,11 @@ export const issuePassport = async (report: AuditReport, issuer: Issuer, now = n
 export const decodePassport = (jwt: string): { header: JsonObject; claims: JsonObject } => {
   const parts = jwt.trim().split('.');
   if (parts.length !== 3 || jwt.length > 100_000) throw new Error('not a compact JWS');
-  const [header, claims] = parts.slice(0, 2).map((p) => JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(b64url.decode(p))) as unknown);
-  if (!isObject(header) || !isObject(claims)) throw new Error('header or claims are not JSON objects');
+  const [header, claims] = parts.slice(0, 2).map((p) => {
+    const parsed = parseUntrusted(new TextDecoder('utf-8', { fatal: true }).decode(b64url.decode(p)));
+    if (!parsed.ok) throw new Error(`the header or claims are not usable: ${parsed.reason}`);
+    return parsed.value;
+  }) as [JsonObject, JsonObject];
   return { header, claims };
 };
 

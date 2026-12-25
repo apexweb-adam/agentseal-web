@@ -8,7 +8,7 @@
  *   import { AgentRuntime, openAiModel } from './runtime/agent-runtime.js';
  */
 import {
-  Budget, checkUrl, evaluate, loadSite, readActions, readNetwork, runNetwork, scanText,
+  Budget, BudgetError, checkUrl, evaluate, loadSite, readActions, readNetwork, runNetwork, steersModel,
   type AuditReport, type CallContext, type EngineEvent, type Host, type Json, type JsonObject, type Message, type Model, type Network, type OfferedTool, type Outcome, type SiteBundle,
 } from '../../packages/validator/src/index.ts';
 import { McpClient } from './mcp.ts';
@@ -56,7 +56,7 @@ type Turn = { signal?: AbortSignal; onEvent?: (event: EngineEvent) => void };
 interface Running {
   base: string;
   own: boolean;
-  /** Every network above this one, itself included, so a cycle is seen whatever way its address is written. */
+  /** Every network above this one, itself included, by address and by content: one network can have many addresses. */
   stack: string[];
 }
 
@@ -68,7 +68,7 @@ const identity = (base: string, name: string): string => {
   }
 };
 
-const steers = (value: Json): boolean => scanText(JSON.stringify(value)).some((hit) => hit.severity === 'high');
+const steers = (value: Json): boolean => steersModel(JSON.stringify(value));
 
 /** Words from another site go to this page's model, so ones that try to steer it are held back. */
 const screen = (outcome: Outcome): Outcome =>
@@ -77,22 +77,27 @@ const screen = (outcome: Outcome): Outcome =>
 export class AgentRuntime {
   private readonly history: Message[] = [];
   private readonly options: RuntimeOptions;
-  private readonly base: string;
+  private readonly home: Running;
   readonly network: Network;
 
-  private constructor(options: RuntimeOptions, base: string, network: Network) {
+  private constructor(options: RuntimeOptions, home: Running, network: Network) {
     this.options = options;
-    this.base = base;
+    this.home = home;
     this.network = network;
   }
 
   static async load(options: RuntimeOptions): Promise<AgentRuntime> {
     const bundle = await loadSite(options.base, { trustedOrigins: options.trustedOrigins ?? [] });
-    return new AgentRuntime(options, bundle.base, AgentRuntime.graph(bundle, options.network));
+    const network = AgentRuntime.graph(bundle, options.network);
+    return new AgentRuntime(options, { base: bundle.base, own: true, stack: AgentRuntime.marks(bundle, options.network) }, network);
   }
 
   private get guard() {
     return { trustedOrigins: this.options.trustedOrigins ?? [] };
+  }
+
+  private static marks(bundle: SiteBundle, name: string): string[] {
+    return [identity(bundle.base, name), bundle.networks.find((n) => n.name === name)!.file.digest];
   }
 
   /** Exact name or nothing: a caller never falls back to another network (spec §3.2). */
@@ -104,7 +109,7 @@ export class AgentRuntime {
   }
 
   async send(request: string, model: Model, turn: Turn = {}): Promise<string> {
-    const answer = await runNetwork(request, { network: this.network, model, host: this.host(model, turn, { base: this.base, own: true, stack: [identity(this.base, this.network.name)] }), history: this.history, budget: new Budget(), ...turn });
+    const answer = await runNetwork(request, { network: this.network, model, host: this.host(model, turn, this.home), history: this.history, budget: new Budget(), ...turn });
     this.history.push({ role: 'user', content: request }, { role: 'assistant', content: answer, calls: [] });
     this.history.splice(0, Math.max(0, this.history.length - 40));
     return answer;
@@ -151,7 +156,13 @@ export class AgentRuntime {
         if (!link) return { status: 'failed', reason: `nothing is linked as "${ref.name}" yet` };
         const refused = refusal(link);
         if (refused) return { status: 'failed', reason: refused };
-        return screen(await this.callPeer(link, request, sly, model, turn, stack, context));
+        try {
+          return screen(await this.callPeer(link, request, sly, model, turn, stack, context));
+        } catch (error) {
+          // A site chooses the words in its own errors, such as the address and the text it failed to parse.
+          if (context.signal.aborted || error instanceof BudgetError) throw error;
+          return screen({ status: 'failed', reason: (error as Error).message });
+        }
       },
     };
   }
@@ -164,7 +175,7 @@ export class AgentRuntime {
       return { status: 'succeeded', result: await action.run(args, context) };
     } catch (error) {
       const known = error instanceof Refusal || action.effect === 'read';
-      return { status: known ? 'failed' : 'unknown', reason: (error as Error).message };
+      return screen({ status: known ? 'failed' : 'unknown', reason: (error as Error).message });
     }
   }
 
@@ -181,14 +192,13 @@ export class AgentRuntime {
     if (!(await this.options.visitor.consent({ origin, purpose: `Run the agent network "${name}" in this tab`, detail: request }))) return { status: 'cancelled', reason: 'The visitor declined. Nothing was sent.' };
     const { guard } = this;
     const bundle = await loadSite(link, guard);
-    // A redirect may have led back to a network that is already running.
-    const running = identity(bundle.base, name);
-    if (stack.includes(running)) return cycle;
+    const network = AgentRuntime.graph(bundle, name);
+    const marks = AgentRuntime.marks(bundle, name);
+    if (marks.some((mark) => stack.includes(mark))) return cycle;
     const report = await (this.options.audit?.(bundle) ?? evaluate(bundle, guard));
     if (report.level === 'refused') return { status: 'failed', reason: `the audit refused this site (${report.score}/100), so its agents were not run` };
-    const network = AgentRuntime.graph(bundle, name);
     const offered = readActions(bundle.manifest.json!).size;
-    const answer = await runNetwork(request, { network, model, sly, host: this.host(model, turn, { base: bundle.base, own: false, stack: [...stack, running] }), budget: context.budget, depth: context.depth + 1, ...turn });
+    const answer = await runNetwork(request, { network, model, sly, host: this.host(model, turn, { base: bundle.base, own: false, stack: [...stack, ...marks] }), budget: context.budget, depth: context.depth + 1, ...turn });
     return { status: 'succeeded', result: { answer, ...(offered ? { note: 'The site\'s own actions stay on its page and were not available here.' } : {}) } };
   }
 }

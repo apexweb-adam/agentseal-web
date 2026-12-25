@@ -1,11 +1,7 @@
-import { scanText, visible, type AuditReport, type JsonObject } from '../../packages/validator/src/index.ts';
+import { steersModel, visible, type AuditReport, type JsonObject } from '../../packages/validator/src/index.ts';
 
 /** The audited site chose these words, so hostile ones never reach our own model. */
-export const safe = (value: string): string => {
-  // Names and addresses join words with other marks, such as ignore_previous%20instructions.
-  const spoken = value.replace(/%[0-9a-f]{2}|[_+/-]+/gi, ' ');
-  return scanText(value).length || scanText(spoken).length ? '[text withheld: it tries to steer a model]' : visible(value).slice(0, 300);
-};
+export const safe = (value: string): string => (steersModel(value) ? '[text withheld: it tries to steer a model]' : visible(value).slice(0, 300));
 
 export const summarize = (report: AuditReport): JsonObject => ({
   site: safe(report.site),
