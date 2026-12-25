@@ -63,7 +63,31 @@ describe('a links.json that is awkward to fetch', () => {
     ['redirects for ever', (_, hop, send) => send(302, { location: `/links.json?hop=${hop + 1}` })],
     ['redirects to a private address', (_, __, send) => send(302, { location: 'http://10.0.0.1/links.json' })],
   ])('refuses the site when it %s', async (_, serve) => {
-    expect(await audit(serve)).toMatchObject({ level: 'refused', note: expect.stringContaining('could not be checked') });
+    const result = await audit(serve);
+    expect(result).toMatchObject({ level: 'refused', note: expect.stringContaining('could not be checked') });
+    expect(result.note).not.toContain('undefined');
+  });
+  it.each([[204, 'gzip'], [205, 'br'], [304, 'gzip'], [404, 'gzip'], [404, 'zstd'], [500, 'br'], [999, 'gzip']])('counts as missing when it answers %i with nothing, packed as %s', async (status, packing) => {
+    expect(await audit((_, __, send) => send(status, { 'content-encoding': packing }))).toMatchObject({ level: status === 204 || status === 205 ? expect.any(String) : 'sealed' });
+  });
+  it('does not wait for the rest of an error page', async () => {
+    const files = sample('meridian').files;
+    const server = createServer((req, res) => {
+      const file = files[`${BASE}${req.url!.slice(1)}`];
+      res.writeHead(file && req.url !== '/links.json' ? 200 : 404, { 'access-control-allow-origin': '*' });
+      if (req.url === '/links.json') res.write('not found, and never finished');
+      else res.end(JSON.stringify(file));
+    });
+    await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+    const closed = new Promise<void>((done) => server.on('connection', (socket) => socket.on('close', () => done())));
+    const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    try {
+      expect((await auditSite(origin, { trustedOrigins: [origin], fetch: guardedFetch([origin]) })).report.level).toBe('sealed');
+      await closed;
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
   });
 });
 

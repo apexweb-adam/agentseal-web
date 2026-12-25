@@ -57,10 +57,10 @@ export class PassportView {
     this.steps(bench);
   }
 
-  private steps({ verification, passport, report }: Bench): void {
+  private steps({ verification, passport, report, error }: Bench): void {
     const box = $('verdict');
     if (!passport) {
-      box.replaceChildren(h('p', { class: 'muted' }, report?.level === 'refused' ? 'AgentSeal signs nothing for a refused site. Open Repair to see what would change that.' : 'A passport appears here when the audit passes.'));
+      box.replaceChildren(h('p', { class: 'muted' }, report?.level === 'refused' ? 'AgentSeal signs nothing for a refused site. Open Repair to see what would change that.' : report && error ? error : 'A passport appears here when the audit passes.'));
       return;
     }
     if (!verification) {

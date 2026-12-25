@@ -168,9 +168,35 @@ const badge = async (browser: Browser): Promise<void> => {
   console.log('badge: finds a passport above its page, reads another site, refuses a borrowed passport');
 };
 
+/** A clean site with more tools than one passport can list is scored, and the page says why nothing was signed. */
+const oversized = async (browser: Browser): Promise<void> => {
+  const { page, problems, close } = await open(browser, 1280);
+  await verdict(page, 'Valid');
+  const shop = 'https://huge.example/';
+  await page.context().route(`${shop}**`, (route) => {
+    const name = route.request().url().slice(shop.length);
+    if (!/^(?:agent-manifest|links|meridian_shop\.network)\.json$/.test(name)) return route.fulfill({ status: 404, body: '' });
+    const json = JSON.parse(readFileSync(join(dist, 'samples/meridian', name), 'utf8'));
+    if (name.startsWith('meridian')) json.tools[0].tools.push({ url: 'https://mcp.example.com/mcp', tools: Array.from({ length: 5000 }, (_, i) => `look_up_item_${i}`) });
+    return route.fulfill({ body: JSON.stringify(json), contentType: 'application/json', headers: { 'access-control-allow-origin': '*' } });
+  });
+  await page.fill('#site-input', shop);
+  await page.click('#audit');
+  await page.locator('#verdict', { hasText: 'too many agents and tools' }).waitFor();
+  assert.equal(await page.locator('#passport-actions').isVisible(), false, 'there is no passport to act on');
+  await page.click('[data-sample="meridian"]');
+  await verdict(page, 'Valid');
+  assert.deepEqual(problems, []);
+  await close();
+  console.log('oversized site: scored, and the page says why it was not signed');
+};
+
 const browser = await chromium.launch();
 try {
-  await Promise.all([journey(browser, 1280), journey(browser, 375), deepLink(browser), badge(browser)]);
+  // A recorded timing should measure the page, not the other scenarios beside it.
+  const wide = journey(browser, 1280);
+  if (process.argv.includes('--record')) await wide;
+  await Promise.all([wide, journey(browser, 375), deepLink(browser), badge(browser), oversized(browser)]);
 } finally {
   await browser.close();
 }

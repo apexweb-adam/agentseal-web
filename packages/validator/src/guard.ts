@@ -104,6 +104,9 @@ const hostProblem = (host: string): string | null => {
   return host === 'localhost' || !host.includes('.') || LOCAL_SUFFIXES.some((s) => host.endsWith(s)) ? 'local network name' : null;
 };
 
+/** Read an address as a browser's URL parser does: it trims, drops tabs and line breaks, and takes a backslash for a slash. */
+export const flatAddress = (value: string): string => value.replace(/[\t\n\r]/g, '').replace(/^[\0-\x20]+/, '').replace(/[\0-\x20]+$/, '').replaceAll('\\', '/');
+
 /** Admit only public https URLs. The URL parser has already folded forms such as 0x7f.1 and 2130706433 to dotted IPv4. */
 export const checkUrl = (raw: string, options: GuardOptions = {}): UrlVerdict => {
   if (raw.length > 2048) return { ok: false, reason: 'URL is longer than 2,048 characters' };

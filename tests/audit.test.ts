@@ -136,6 +136,27 @@ describe('repair', () => {
     expect([statusOf(report, 'endpoints.safe'), report.level]).toEqual(['fail', 'refused']);
   });
 
+  const DISGUISED = ['/\\10.0.0.1/mcp', '/\t/10.0.0.1/mcp', '\\\\10.0.0.1/mcp', ' //10.0.0.1/mcp', 'http:/10.0.0.1/mcp', 'http:10.0.0.1/mcp', 'http:\\\\10.0.0.1/mcp', 'ht\ntp://10.0.0.1/mcp', 'http://x@10.0.0.1/mcp', 'http://167772161/mcp', `http://10.0.0.1/${'a'.repeat(2100)}`];
+  it.each<[string, (s: Site, address: string) => void]>([
+    ['links.json', (s, v) => { s.files[`${BASE}links.json`] = { networks: { meridian_shop: { partner: v } } }; }],
+    ['network links', (s, v) => { s.network.links = { partner: v }; }],
+    ['an agent\'s tools', (s, v) => { s.network.tools[0].tools.push(v); }],
+    ['an MCP descriptor', (s, v) => { s.network.tools[0].tools.push({ url: v }); }],
+    ['the allow list', (s, v) => { s.manifest.allowed_peers = [v]; }],
+    ['the router', (s, v) => { s.manifest.llm_router.base_url = v; }],
+    ['the code bundle', (s, v) => { s.manifest.coded_tools = { bundle: v }; }],
+    ['a field of its own', (s, v) => { s.network.llm_config = { openai_api_base: v }; }],
+  ])('sees through a disguised private address in %s', async (_, put) => {
+    const levels = await Promise.all(DISGUISED.map(async (address) => [address.slice(0, 40), (await auditWith((s) => put(s, address))).level]));
+    expect(levels).toEqual(DISGUISED.map((address) => [address.slice(0, 40), 'refused']));
+  });
+
+  it('leaves paths, ports and public addresses alone', async () => {
+    const plain = ['/partner', './partner', '../partner', './/partner'];
+    for (const path of plain) expect((await auditWith((s) => { s.files[`${BASE}links.json`] = { networks: { meridian_shop: { partner: path } } }; })).score).toBe(100);
+    expect((await auditWith((s) => { s.network.notes = ['https:443', '// a comment', '//host/path', 'https://user@shop.example/x', 'https: always', 'http:// is refused']; })).score).toBe(100);
+  });
+
   it('only warns about localhost where a caller would read a manifest, as the spec\'s own examples do', async () => {
     const report = await auditWith((s) => { s.network.tools[0].tools.push('http://localhost:8081/marrow_point_harbor_tours', 'http://[::1]:8083/little_oven_pizza'); s.manifest.allowed_peers = ['http://localhost:8080']; s.manifest.llm_router.byok_router = 'http://127.0.0.1:11434/v1'; });
     expect([statusOf(report, 'endpoints.safe'), report.level]).toEqual(['warn', 'sealed']);
@@ -148,10 +169,11 @@ describe('repair', () => {
     expect(statusOf(await auditWith((s) => { s.manifest.llm_router.byok = { allowed_base_urls: ['https://*'] }; }), 'endpoints.safe')).toBe('pass');
   });
 
-  it('refuses a site whose links.json never answers, and ignores one that is missing', async () => {
+  it('gives no score when links.json does not arrive, and ignores one that is missing', async () => {
     const served = serveFiles(sample('meridian').files);
     const audit = async (answer: () => Response) => (await auditSite(BASE, { fetch: async (url, init) => (url.endsWith('links.json') ? answer() : served.fetch(url, init)) })).report.level;
-    expect(await audit(() => { throw new DOMException('late', 'TimeoutError'); })).toBe('refused');
+    await expect(audit(() => { throw new DOMException('late', 'TimeoutError'); })).rejects.toThrow('did not arrive (timed out)');
+    await expect(audit(() => { throw Object.assign(new Error('reset'), { code: 'ECONNRESET' }); })).rejects.toThrow('the connection failed');
     expect(await audit(() => new Response('gone', { status: 410 }))).toBe('sealed');
     expect(await audit(() => { throw new TypeError('failed to fetch'); })).toBe('sealed');
   });

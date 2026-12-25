@@ -1,4 +1,4 @@
-import { checkUrl, type GuardOptions } from './guard.ts';
+import { checkUrl, flatAddress, type GuardOptions } from './guard.ts';
 import { AUDIT_MS, runHandshake, type HandshakeResult } from './handshake.ts';
 import { eachString, pathText } from './json.ts';
 import { asObject, loadSite, MAX_NETWORKS, SiteError, type LoadOptions } from './load.ts';
@@ -146,12 +146,13 @@ const isLocalhost = (value: string): boolean => {
 };
 
 const checkEndpoint = (published: string, what: string, fix: Fix, log: Ledger, guard: GuardOptions, takesCommands = false): void => {
-  if (!published || /^\.{0,2}\/(?!\/)/.test(published)) return;
+  const address = flatAddress(published);
+  if (!address || /^(?:\.{1,2}\/|\/(?!\/))/.test(address)) return;
   log.judged.add(published);
   const router = fix.path[0] === 'llm_router';
   // Inference may run in the browser (spec §1.2), and sites mark that with a scheme of their own such as browser://.
-  if (router && /^(?!(?:https?|wss?|file|ftps?|gopher|dict|ldaps?|smb|ssh|telnet):)[a-z][a-z0-9+.-]*:\/\//i.test(published)) return;
-  const value = published.startsWith('//') ? `https:${published}` : published;
+  if (router && /^(?!(?:https?|wss?|file|ftps?|gopher|dict|ldaps?|smb|ssh|telnet):)[a-z][a-z0-9+.-]*:\/\//i.test(address)) return;
+  const value = address.startsWith('//') ? `https:${address}` : address;
   const verdict = checkUrl(value, guard);
   if (verdict.ok) return;
   let { reason } = verdict;
@@ -183,8 +184,8 @@ const checkEndpoints = (bundle: SiteBundle, log: Ledger, guard: GuardOptions, ti
   for (const net of bundle.networks) {
     list(net.file.json?.tools).forEach((agent, a) => list(asObject(agent).tools).forEach((ref, t) => {
       tick();
-      const url = isObject(ref) ? text(ref.url) : /^(?:[a-z][a-z0-9+.-]*:)?\/\/|^(?:javascript|data|file):/i.test(text(ref)) ? text(ref) : '';
-      const mcp = isObject(ref) || isMcpUrl(url);
+      const url = isObject(ref) ? text(ref.url) : /^(?:[a-z][a-z0-9+.-]*:)?\/\/|^(?:javascript|data|file|https?|wss?):/i.test(flatAddress(text(ref))) ? text(ref) : '';
+      const mcp = isObject(ref) || isMcpUrl(flatAddress(url));
       checkEndpoint(url, mcp ? 'MCP server' : 'Agent endpoint', { file: 'network', network: net.name, path: ['tools', a, 'tools', t], op: 'remove', note: 'Drop the unsafe endpoint' }, log, guard, mcp);
     }));
     for (const [slot, peer] of Object.entries(asObject(net.file.json?.links))) link(peer, `Link "${slot}"`, { file: 'network', network: net.name, path: ['links', slot], op: 'remove', note: 'Drop the unsafe link' });
@@ -193,20 +194,33 @@ const checkEndpoints = (bundle: SiteBundle, log: Ledger, guard: GuardOptions, ti
     for (const [slot, peer] of Object.entries(asObject(slots))) link(peer, `Link "${slot}" in links.json`, { file: 'links', path: ['networks', network, slot], op: 'remove', note: 'Drop the unsafe link' });
 };
 
-const ADDRESS = /\b(?:https?|wss?):\/\/[^\s"'<>`\\]{1,2000}/gi;
+const ADDRESS = /\b(?:https?|wss?):[\\/]{2,}[^\s"'<>`\\]{1,2000}/gi;
+
+/** Say why the host an address names is private, whatever user name, path or length surrounds it. */
+const privateHost = (address: string, guard: GuardOptions): string | null => {
+  const web = address.replace(/^ws/i, 'http').replace(/^\/\//, 'https://');
+  // "https:443" names a port, not a host.
+  if (/^\w+:\d{1,5}$/.test(web) || !URL.canParse(web)) return null;
+  const { protocol, host, hostname, port } = new URL(web);
+  // A bare word is a placeholder, such as https://host/path or https://*.
+  if (!/[.:]/.test(hostname) && hostname !== 'localhost' && !port) return null;
+  const verdict = checkUrl(`${protocol}//${host}/`, guard);
+  return !verdict.ok && / address$|^local network name$/.test(verdict.reason) ? verdict.reason : null;
+};
 
 /** Find private addresses outside the fields a caller is known to contact. */
 const scanAddresses = (value: string, at: () => string, fix: Fix, log: Ledger, guard: GuardOptions, tick: Tick): void => {
+  const flat = flatAddress(value);
+  // A value that is an address will be contacted. One inside a sentence may only be mentioned.
+  if (/^(?:(?:https?|wss?):|\/\/)/i.test(flat) && !/\s/.test(flat)) {
+    const reason = privateHost(flat, guard);
+    if (reason) return log.add('endpoints.safe', isLocalhost(flat.replace(/^\/\//, 'https://')) ? 'warn' : 'fail', `The text names a ${reason}.`, { at: at(), evidence: value.slice(0, 200), fix });
+  }
   for (const [match] of value.matchAll(ADDRESS)) {
     tick();
-    const whole = match === value.trim();
     const address = match.replace(/[.,;:!?)\]}]+$/, '');
-    const verdict = checkUrl(address.replace(/^ws/i, 'http'), guard);
-    if (verdict.ok || !/ address$|^local network name$/.test(verdict.reason)) continue;
-    // A bare word is a placeholder, such as https://host/path or https://*.
-    if (!/^\w+:\/\/(?:localhost\b|[^/]*[.:[])/i.test(address)) continue;
-    // A value that is an address will be contacted. One inside a sentence may only be mentioned.
-    log.add('endpoints.safe', whole && !isLocalhost(address) ? 'fail' : 'warn', `The text names a ${verdict.reason}.`, { at: at(), evidence: address.slice(0, 200), ...(whole ? { fix } : {}) });
+    const reason = privateHost(address, guard);
+    if (reason) log.add('endpoints.safe', 'warn', `The text names a ${reason}.`, { at: at(), evidence: address.slice(0, 200) });
   }
 };
 

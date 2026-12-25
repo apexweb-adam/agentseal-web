@@ -125,6 +125,22 @@ describe('Agent Passport', () => {
     expect((await verifyPassport(jwt, serveFiles(without))).verdict).toBe('stale');
   });
 
+  it('is stale, not invalid, when links.json does not arrive this time', async () => {
+    const { [`${BASE}links.json`]: _, ...files } = sample('meridian').files;
+    const site = serveFiles(files);
+    const { jwt } = await issuePassport((await auditSite(BASE, site)).report, await createIssuer());
+    const late = { ...site, fetch: async (url: string, init: { signal: AbortSignal }) => { if (url.endsWith('links.json')) throw new DOMException('late', 'TimeoutError'); return site.fetch(url, init); } };
+    expect((await verifyPassport(jwt, late)).verdict).toBe('stale');
+  });
+
+  it('is never issued at a size that verifiers do not read', async () => {
+    const { report } = await issue();
+    const sized = (count: number) => ({ ...report, networks: [{ ...report.networks[0]!, capabilities: Array.from({ length: count }, (_, i) => `capability_number_${i}`) }] });
+    const { jwt } = await issuePassport(sized(2000), await createIssuer());
+    expect((await verifySignature(jwt)).verdict).toBe('valid');
+    await expect(issuePassport(sized(4000), await createIssuer())).rejects.toThrow('too many agents');
+  });
+
   it('pins each file when two networks share a name', async () => {
     const site = sample('meridian');
     site.manifest.networks.push({ ...site.manifest.networks[0], hocon: './second.json' });

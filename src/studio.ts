@@ -148,7 +148,13 @@ export class Studio {
     if (!report) throw new Error('Audit a site first.');
     if (report.level === 'refused') throw new Error('This site was refused, so it gets no passport.');
     this.issuer ??= await createIssuer();
-    const [issued, signMs] = await timed(() => issuePassport(report, this.issuer!));
+    const [issued, signMs] = await timed(() => issuePassport(report, this.issuer!)).catch((error: Error) => {
+      if (this.bench.report === report) {
+        this.set({ error: error.message });
+        this.stage('passport', { status: 'stopped', note: 'not signed' });
+      }
+      throw error;
+    });
     if (this.bench.report !== report) throw new Error('Another audit replaced this one before the passport was signed.');
     const passport: Passport = { jwt: issued.jwt, original: issued.jwt, altered: null, signMs };
     this.set({ passport, verification: null });

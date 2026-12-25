@@ -26,13 +26,19 @@ const publicFetch: Fetcher = (url, { signal }) => fetch(url, { signal, credentia
 
 export const readBounded = async (response: Response, limit: number = LIMITS.bytes): Promise<Uint8Array<ArrayBuffer>> => {
   const tooLarge = `larger than ${limit / 1e6} MB`;
-  if (Number(response.headers.get('content-length')) > limit) throw new Error(tooLarge);
+  if (Number(response.headers.get('content-length')) > limit) {
+    await response.body?.cancel();
+    throw new Error(tooLarge);
+  }
   if (!response.body) return new Uint8Array(await response.arrayBuffer());
   const chunks: Uint8Array[] = [];
   let size = 0;
   const reader = response.body.getReader();
   for (;;) {
-    const { done, value } = await reader.read();
+    const { done, value } = await reader.read().catch((error?: Error) => {
+      // Node reports a file that does not unpack without saying so.
+      throw error?.message ? error : new Error('its contents could not be read');
+    });
     if (done) break;
     size += value.byteLength;
     if (size > limit) {
@@ -58,6 +64,9 @@ const corsOf = (response: Response, url: string): LoadedFile['cors'] => {
   return new URL(url).origin === location.origin ? 'unseen' : 'reader';
 };
 
+/** Errors that say nothing about the file, only that it did not arrive this time. */
+const LOST = { late: 'timed out', broken: 'the connection failed' };
+
 interface Download {
   file: LoadedFile;
   bytes: Uint8Array<ArrayBuffer> | null;
@@ -82,12 +91,13 @@ const download = async (role: LoadedFile['role'], address: string, options: Load
     file.bytes = bytes.byteLength;
     return done(bytes);
   } catch (error) {
-    const e = error as Error;
+    const e = (error ?? {}) as Partial<NodeJS.ErrnoException>;
     // Node's own requests report a passed deadline as an abort.
-    if (/^(?:Timeout|Abort)Error$/.test(e.name)) return done(null, 'timed out', true);
+    if (/^(?:Timeout|Abort)Error$/.test(e.name ?? '')) return done(null, LOST.late, true);
+    if (/^(?:ECONN|ENOTFOUND|EAI_|EPIPE|ETIMEDOUT|EHOST|ENET)/.test(e.code ?? '')) return done(null, LOST.broken, true);
     // A browser reports a missing file, a dead host and a file it may not share all in this one way.
-    const unreachable = e instanceof TypeError && !file.status;
-    return done(null, unreachable ? 'no readable answer: the host is unreachable or does not allow cross-origin reads' : e.message, !unreachable);
+    const unreachable = error instanceof TypeError && !file.status;
+    return done(null, unreachable ? 'no readable answer: the host is unreachable or does not allow cross-origin reads' : (e.message ?? 'unknown error'), !unreachable);
   }
 };
 
@@ -155,6 +165,8 @@ export const loadSite = async (input: string, options: LoadOptions = {}): Promis
       loadFile('links', `${home}links.json`, options),
       ...[...new Set(addresses)].map(async (address) => ({ address, ...(await download('network', address, options)) })),
     ]);
+    // A caller may get through where we did not, so this is neither a missing file nor a fault of the site.
+    if (Object.values(LOST).includes(links.error ?? '')) throw new SiteError(`${home}links.json did not arrive (${links.error}), so there is no score. Try again.`);
     // Reading costs time, so the whole site shares an allowance, and what exceeds it is never parsed.
     let total = manifest.bytes + links.bytes;
     const files = new Map<string, LoadedFile>();
@@ -171,7 +183,7 @@ export const loadSite = async (input: string, options: LoadOptions = {}): Promis
 const resolveFile = (value: string, base: string): string => {
   try {
     // Like the reference runtime, a path is relative to the site folder even when it starts with "/".
-    return /^[a-z][a-z0-9+.-]*:/i.test(value) ? value : new URL(value.replace(/^\/+/, ''), base).href;
+    return /^[a-z][a-z0-9+.-]*:/i.test(value) ? value : new URL(base + value.replace(/^\/+/, '')).href;
   } catch {
     return value;
   }

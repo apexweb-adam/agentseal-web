@@ -15,6 +15,8 @@ const TYPES = ['VerifiableCredential', 'AgentPassport'];
 const ALG = { name: 'ECDSA', namedCurve: 'P-256' } as const;
 const SIGN = { name: 'ECDSA', hash: 'SHA-256' } as const;
 export const VALID_DAYS = 90;
+/** Verifiers read tokens up to `read`. We sign less, so that a copy with an edited claim is still readable and shown as forged. */
+const TOKEN = { sign: 90_000, read: 100_000 };
 
 export interface Issuer {
   did: string;
@@ -72,13 +74,14 @@ export const issuePassport = async (report: AuditReport, issuer: Issuer, now = n
   };
   const header = { alg: 'ES256', typ: 'vc+jwt', cty: 'vc', kid: `${issuer.did}#0` };
   const body = `${b64url.encode(utf8(JSON.stringify(header)))}.${b64url.encode(utf8(JSON.stringify(claims)))}`;
+  if (body.length > TOKEN.sign) throw new Error('This site lists too many agents and tools to fit in one passport.');
   const signature = new Uint8Array(await crypto.subtle.sign(SIGN, issuer.privateKey, utf8(body)));
   return { jwt: `${body}.${b64url.encode(signature)}`, claims };
 };
 
 export const decodePassport = (jwt: string): { header: JsonObject; claims: JsonObject } => {
   const parts = jwt.trim().split('.');
-  if (parts.length !== 3 || jwt.length > 100_000) throw new Error('not a compact JWS');
+  if (parts.length !== 3 || jwt.length > TOKEN.read) throw new Error('not a compact JWS');
   const [header, claims] = parts.slice(0, 2).map((p) => {
     const parsed = parseUntrusted(new TextDecoder('utf-8', { fatal: true }).decode(b64url.decode(p)));
     if (!parsed.ok) throw new Error(`the header or claims are not usable: ${parsed.reason}`);

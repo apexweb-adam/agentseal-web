@@ -40,6 +40,12 @@ export const guardedFetch = (trustedOrigins: readonly string[] = []): Fetcher =>
         const headers = new Headers();
         for (const [key, value] of Object.entries(res.headers)) if (typeof value === 'string') headers.set(key, value);
         const status = res.statusCode ?? 502;
+        // Only a file that was found has contents worth reading. Any other body is dropped, however it is packed.
+        if (status < 200 || status > 299 || status === 204 || status === 205) {
+          res.destroy();
+          const answer = new Response(null, { status: status >= 200 && status <= 599 ? status : 502, headers });
+          return resolve(Object.defineProperty(answer, 'status', { value: status }));
+        }
         const encoding = (headers.get('content-encoding') ?? '').trim().toLowerCase();
         let body: Readable = res;
         if (encoding && encoding !== 'identity') {
@@ -52,8 +58,7 @@ export const guardedFetch = (trustedOrigins: readonly string[] = []): Fetcher =>
           body = pipeline(res, unpack, () => {});
           headers.delete('content-length');
         }
-        const empty = [204, 205, 304].includes(status);
-        resolve(new Response(empty ? null : (Readable.toWeb(body) as ReadableStream<Uint8Array>), { status, headers }));
+        resolve(new Response(Readable.toWeb(body) as ReadableStream<Uint8Array>, { status, headers }));
       });
       req.on('error', reject);
       req.end();
@@ -63,7 +68,6 @@ export const guardedFetch = (trustedOrigins: readonly string[] = []): Fetcher =>
       Object.defineProperty(response, 'url', { value: url.href });
       return response;
     }
-    await response.body?.cancel();
     current = new URL(next, url).href;
   }
   throw new Error(`more than ${MAX_REDIRECTS} redirects`);
