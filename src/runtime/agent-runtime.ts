@@ -8,7 +8,7 @@
  *   import { AgentRuntime, openAiModel } from './runtime/agent-runtime.js';
  */
 import {
-  Budget, BudgetError, checkUrl, evaluate, loadSite, readActions, readNetwork, runNetwork, steersModel,
+  Budget, BudgetError, checkUrl, evaluate, expandNetwork, loadSite, readActions, readNetwork, runNetwork, steersModel,
   type AuditReport, type CallContext, type EngineEvent, type Host, type Json, type JsonObject, type Message, type Model, type Network, type OfferedTool, type Outcome, type SiteBundle,
 } from '../../packages/validator/src/index.ts';
 import { McpClient } from './mcp.ts';
@@ -105,7 +105,7 @@ export class AgentRuntime {
     const entry = bundle.networks.find((n) => n.name === name);
     if (!entry) throw new Error(`${bundle.base} lists no network named "${name}"`);
     if (!entry.file.json) throw new Error(`${entry.file.url}: ${entry.file.error}`);
-    return readNetwork(entry.file.json, entry, bundle.manifest.json!, bundle.links?.json ?? null);
+    return readNetwork(expandNetwork(entry.file.json).json, entry, bundle.manifest.json!, bundle.links?.json ?? null);
   }
 
   async send(request: string, model: Model, turn: Turn = {}): Promise<string> {

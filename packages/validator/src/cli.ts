@@ -115,6 +115,8 @@ const main = async (): Promise<number> => {
   }
 };
 
+// Until a command has finished, this run has proved nothing, so it must not look like a pass.
+process.exitCode = 2;
 main().then(
   (code) => { process.exitCode = code; },
   (error: Error) => {

@@ -8,6 +8,7 @@ import { gzipSync } from 'node:zlib';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { auditSite, createIssuer, issuePassport } from '../packages/validator/src/index.ts';
 import { guardedFetch } from '../packages/validator/src/node-fetch.ts';
+import type { Fetcher } from '../packages/validator/src/load.ts';
 import { BASE, sample, serveFiles, statusOf } from './helpers.ts';
 
 const CLI = join(import.meta.dirname, '../packages/validator/src/cli.ts');
@@ -30,7 +31,7 @@ const publish = async (): Promise<{ url: string; server: Server; put: (jwt: stri
 
 describe('a links.json that is awkward to fetch', () => {
   /** The conformant sample, with a private link in a links.json that is served in some roundabout way. */
-  const audit = async (serve: (json: string, hop: number, send: (status: number, headers: Record<string, string>, body?: string | Buffer) => void) => void) => {
+  const audit = async (serve: (json: string, hop: number, send: (status: number, headers: Record<string, string>, body?: string | Buffer) => void) => void, fetcher?: Fetcher) => {
     const { files } = sample('meridian');
     const links = JSON.stringify({ networks: { meridian_shop: { partner: 'http://169.254.169.254/latest/' } } });
     const server = createServer((req, res) => {
@@ -43,7 +44,7 @@ describe('a links.json that is awkward to fetch', () => {
     await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
     const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
     try {
-      const { report } = await auditSite(origin, { trustedOrigins: [origin], fetch: guardedFetch([origin]) });
+      const { report } = await auditSite(origin, { trustedOrigins: [origin], fetch: fetcher ?? guardedFetch([origin]) });
       return { level: report.level, note: report.checks.find((c) => c.id === 'endpoints.safe')!.findings[0]!.message, status: statusOf(report, 'endpoints.safe') };
     } finally {
       server.close();
@@ -69,6 +70,32 @@ describe('a links.json that is awkward to fetch', () => {
   });
   it.each([[204, 'gzip'], [205, 'br'], [304, 'gzip'], [404, 'gzip'], [404, 'zstd'], [500, 'br'], [999, 'gzip']])('counts as missing when it answers %i with nothing, packed as %s', async (status, packing) => {
     expect(await audit((_, __, send) => send(status, { 'content-encoding': packing }))).toMatchObject({ level: status === 204 || status === 205 ? expect.any(String) : 'sealed' });
+  });
+  it.each([['with a 304', 304], ['with a 300', 300]])('is not redirected %s', async (_, status) => {
+    expect(await audit((__, ___, send) => send(status, { location: 'http://10.0.0.1/' }))).toMatchObject({ level: 'sealed' });
+  });
+  it('refuses the site when it redirects to nonsense', async () => {
+    expect(await audit((_, __, send) => send(302, { location: 'http://[bad' }))).toMatchObject({ level: 'refused' });
+  });
+  it.each<[string, Fetcher | undefined]>([['the command line fetch', undefined], ['the fetch built into Node', (url, init) => fetch(url, init)]])('gives no score when the connection breaks, with %s', async (_, fetcher) => {
+    const cut = (head: boolean) => async () => {
+      const files = sample('meridian').files;
+      const server = createServer((req, res) => {
+        if (req.url !== '/links.json') return void res.writeHead(files[`${BASE}${req.url!.slice(1)}`] ? 200 : 404).end(JSON.stringify(files[`${BASE}${req.url!.slice(1)}`]));
+        if (!head) return void req.socket.destroy();
+        res.writeHead(200, { 'content-length': '500' }).write('{');
+        setTimeout(() => req.socket.destroy(), 20);
+      });
+      await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+      const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+      try {
+        await auditSite(origin, { trustedOrigins: [origin], fetch: fetcher ?? guardedFetch([origin]) });
+      } finally {
+        server.closeAllConnections();
+        server.close();
+      }
+    };
+    for (const head of [false, true]) await expect(cut(head)()).rejects.toThrow('the connection failed');
   });
   it('does not wait for the rest of an error page', async () => {
     const files = sample('meridian').files;
@@ -119,6 +146,19 @@ describe('command line', () => {
     expect(loose).toMatchObject({ code: 2, out: expect.stringContaining('--site') });
     expect(refused.code).toBe(1);
     expect(named.code).toBe(0);
+  });
+
+  it('never passes a site that answers with another protocol', async () => {
+    const server = createServer();
+    server.on('request', (req) => req.socket.end('HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: x\r\n\r\n'));
+    await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`;
+    try {
+      for (const result of await Promise.all([run('check', url, '--local'), run('verify', `${url}.well-known/agent-passport.jwt`, '--local')])) expect(result).toMatchObject({ code: 2, out: expect.stringContaining('101') });
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
   });
 
   it('stops reading a download that is too large to be a passport', async () => {

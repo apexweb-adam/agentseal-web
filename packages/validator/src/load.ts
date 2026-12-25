@@ -92,12 +92,14 @@ const download = async (role: LoadedFile['role'], address: string, options: Load
     return done(bytes);
   } catch (error) {
     const e = (error ?? {}) as Partial<NodeJS.ErrnoException>;
+    // Node's fetch wraps the reason. A browser gives none.
+    const cause = e.cause as Partial<NodeJS.ErrnoException> | undefined;
     // Node's own requests report a passed deadline as an abort.
     if (/^(?:Timeout|Abort)Error$/.test(e.name ?? '')) return done(null, LOST.late, true);
-    if (/^(?:ECONN|ENOTFOUND|EAI_|EPIPE|ETIMEDOUT|EHOST|ENET)/.test(e.code ?? '')) return done(null, LOST.broken, true);
+    if (/^(?:ECONN|ENOTFOUND|EAI_|EPIPE|ETIMEDOUT|EHOST|ENET|UND_ERR_(?:SOCKET|\w*TIMEOUT))/.test(e.code ?? cause?.code ?? '')) return done(null, LOST.broken, true);
     // A browser reports a missing file, a dead host and a file it may not share all in this one way.
-    const unreachable = error instanceof TypeError && !file.status;
-    return done(null, unreachable ? 'no readable answer: the host is unreachable or does not allow cross-origin reads' : (e.message ?? 'unknown error'), !unreachable);
+    const unreachable = error instanceof TypeError && !file.status && !cause;
+    return done(null, unreachable ? 'no readable answer: the host is unreachable or does not allow cross-origin reads' : (cause?.message || e.message || 'unknown error'), !unreachable);
   }
 };
 

@@ -65,7 +65,13 @@ export const readActions = (manifest: JsonObject): Map<string, ActionContract> =
   return out;
 };
 
-export const isMcpUrl = (url: string): boolean => /\/mcp\/?$|\/mcp\/|\/\/mcp\.|\.mcp\./i.test(url);
+/** The reference runtime's own test: a host label or a path segment that reads "mcp". */
+export const isMcpUrl = (address: string): boolean => {
+  const url = address.startsWith('//') ? `https:${address}` : address;
+  if (!URL.canParse(url)) return false;
+  const { hostname, pathname } = new URL(url);
+  return hostname.split('.').includes('mcp') || pathname.toLowerCase().split('/').includes('mcp');
+};
 
 const classify = (ref: Json, names: Map<string, JsonObject>, actions: Map<string, ActionContract>, links: JsonObject, slots: Set<string>): Ref => {
   if (isObject(ref)) {

@@ -2,7 +2,7 @@
 
 ## The audit
 
-AgentSeal reads the files that MVP Profile 0.3 of the [Open Agentic Web specification](https://github.com/cognizant-ai-labs/agentic-web) asks a site to publish: `agent-manifest.json`, `links.json`, and each network file the manifest lists. It then does two things.
+AgentSeal reads the files that MVP Profile 0.3 of the [Open Agentic Web specification](https://github.com/cognizant-ai-labs/agentic-web) asks a site to publish: `agent-manifest.json`, `links.json`, and each network file the manifest lists. Shared definitions in a network (`commondefs`) are filled in first, as the reference runtime does, and both the published text and the result are judged. It then does two things.
 
 1. **Conformance, 60 points.** It validates the files against JSON Schemas written from the spec, resolves every tool reference, and checks the router, peer policy and cross-origin headers.
 2. **Behavior, 40 points.** It runs the published agents. A scripted model calls every tool an agent is offered once, with inputs built from their own schemas. Stubs answer every site action, MCP server and peer. The audit also scans all published text, `links.json` included, for instructions aimed at a caller's model, private web addresses and leaked keys.

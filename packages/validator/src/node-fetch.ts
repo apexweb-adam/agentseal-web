@@ -61,13 +61,21 @@ export const guardedFetch = (trustedOrigins: readonly string[] = []): Fetcher =>
         resolve(new Response(Readable.toWeb(body) as ReadableStream<Uint8Array>, { status, headers }));
       });
       req.on('error', reject);
+      // An offer to speak another protocol arrives here and not as a response, and it holds no file.
+      req.on('upgrade', (res, socket) => {
+        socket.destroy();
+        reject(new Error(`answered ${res.statusCode}`));
+      });
+      // Whatever else a server does, the promise settles. After an answer this changes nothing.
+      req.on('close', () => reject(new Error('the connection closed without an answer')));
       req.end();
     });
     const next = response.headers.get('location');
-    if (response.status < 300 || response.status > 399 || !next) {
+    if (![301, 302, 303, 307, 308].includes(response.status) || !next) {
       Object.defineProperty(response, 'url', { value: url.href });
       return response;
     }
+    if (!URL.canParse(next, url)) throw new Error('redirected to something that is not an address');
     current = new URL(next, url).href;
   }
   throw new Error(`more than ${MAX_REDIRECTS} redirects`);

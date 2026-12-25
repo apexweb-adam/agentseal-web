@@ -67,6 +67,54 @@ export const weigh = (value: Json, limit: number): number => {
   return weight;
 };
 
+export interface Expanded {
+  json: JsonObject;
+  /** Every string that shared text was filled into. It appears nowhere in the published file. */
+  filled: [string, Path][];
+}
+
+/**
+ * Fill in a network's shared definitions (`commondefs`) exactly as the reference runtime does, in one pass: a
+ * string that equals a key of `replacement_values` becomes that value, and every {token} becomes its text from
+ * `replacement_strings`. Callers run the result, so the result is what gets judged.
+ */
+export const expandNetwork = (source: JsonObject): Expanded => {
+  const defs = isObject(source.commondefs) ? source.commondefs : {};
+  const [strings, values] = [defs.replacement_strings, defs.replacement_values].map((v) => Object(v || {}) as JsonObject) as [JsonObject, JsonObject];
+  const filled: Expanded['filled'] = [];
+  // A small file can repeat a large definition many times, so what comes out has the limits of a file that comes in.
+  let [size, nodes] = [0, 0];
+  const costs = new Map<string, [number, number]>();
+  const spend = (chars: number, count: number) => {
+    if ((size += chars) > LIMITS.bytes || (nodes += count) > LIMITS.nodes) throw new Error(`grows past ${LIMITS.bytes / 1e6} MB or ${LIMITS.nodes} values once its shared definitions are filled in`);
+  };
+  const walk = (value: Json, path: Path): Json => {
+    if (typeof value === 'string') {
+      if (Object.hasOwn(values, value)) {
+        const cost = costs.get(value) ?? [(JSON.stringify(values[value]) ?? '').length, weigh(values[value]!, LIMITS.nodes)];
+        costs.set(value, cost);
+        spend(...cost);
+        return values[value]!;
+      }
+      const text = value.replace(/\{([A-Za-z0-9_]+)\}/g, (token, key: string) => {
+        if (!Object.hasOwn(strings, key)) return token;
+        const part = String(strings[key]);
+        spend(part.length, 0);
+        return part;
+      });
+      if (text !== value) {
+        spend(value.length, 0);
+        filled.push([text, path]);
+      }
+      return text;
+    }
+    if (Array.isArray(value)) return value.map((v, i) => walk(v, [...path, i]));
+    if (isObject(value)) return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, walk(v, [...path, k])]));
+    return value;
+  };
+  return Object.keys(strings).length || Object.keys(values).length ? { json: walk(source, []) as JsonObject, filled } : { json: source, filled };
+};
+
 export const b64url = {
   encode: (bytes: Uint8Array): string => {
     let bin = '';

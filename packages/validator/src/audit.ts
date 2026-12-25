@@ -1,6 +1,6 @@
 import { checkUrl, flatAddress, type GuardOptions } from './guard.ts';
 import { AUDIT_MS, runHandshake, type HandshakeResult } from './handshake.ts';
-import { eachString, pathText } from './json.ts';
+import { eachString, expandNetwork, pathText, type Expanded, type Path } from './json.ts';
 import { asObject, loadSite, MAX_NETWORKS, SiteError, type LoadOptions } from './load.ts';
 import { isMcpUrl, reachable, readActions, readNetwork, slyRules, type ActionContract, type Network } from './network.ts';
 import { scanSecret, scanText, type Tick } from './scan.ts';
@@ -160,8 +160,10 @@ const checkEndpoint = (published: string, what: string, fix: Fix, log: Ledger, g
   if (reason === 'not a full URL') {
     // A bare host such as 169.254.169.254 reaches the same place as its URL.
     const bare = checkUrl(`https://${value}`, guard);
-    if (!bare.ok && (/address$/.test(bare.reason) || (bare.reason === 'local network name' && value.includes('.')))) [reason, harmless] = [bare.reason, false];
+    if (!bare.ok && (/address$/.test(bare.reason) || (bare.reason === 'local network name' && value.split(/[/?#]/)[0]!.includes('.')))) [reason, harmless] = [bare.reason, false];
   }
+  // A code bundle is a path in the site folder, with or without "./" in front.
+  if (harmless && fix.path[0] === 'coded_tools' && !/^(?:[a-z][a-z0-9+.-]*:|\/)/i.test(value)) return;
   // Localhost is a developer's leftover where a caller would only read a manifest, and the spec's own examples link that way.
   // An MCP server there would take a model's commands on the visitor's machine.
   if (!takesCommands && isLocalhost(value)) harmless = true;
@@ -224,8 +226,8 @@ const scanAddresses = (value: string, at: () => string, fix: Fix, log: Ledger, g
   }
 };
 
-const scanFile = (json: Json, where: { file: Fix['file']; network?: string }, log: Ledger, guard: GuardOptions, tick: Tick): void =>
-  eachString(json, (value, path, isKey) => {
+const scanFile = (json: Json, where: { file: Fix['file']; network?: string }, log: Ledger, guard: GuardOptions, tick: Tick, filled: Expanded['filled'] = []): void => {
+  const scan = (value: string, path: Path, isKey: boolean) => {
     tick();
     // A sample query is a visitor's own words, often there to show the agent saying no.
     const sample = !isKey && path.at(-2) === 'sample_queries' && typeof path.at(-1) === 'number' && path.length === (path[0] === 'metadata' ? 3 : path[0] === 'networks' ? 4 : 0);
@@ -239,7 +241,10 @@ const scanFile = (json: Json, where: { file: Fix['file']; network?: string }, lo
     if (!sample && !log.judged.has(value)) scanAddresses(value, () => pathText(path), { ...where, path, op: 'remove', note: 'Drop the private address' }, log, guard, tick);
     const secret = scanSecret(value);
     if (secret) log.add('files.secrets', 'fail', `${secret} published in a public file. Revoke it, then remove it.`, { at: pathText(path), fix: { ...where, path, op: 'remove', note: 'Remove the credential' } });
-  });
+  };
+  eachString(json, scan);
+  for (const [value, path] of filled) scan(value, path, false);
+};
 
 const checkNetwork = (net: NetworkEntry, index: number, network: Network, actions: Map<string, ActionContract>, log: Ledger, tick: Tick): void => {
   const json = net.file.json!;
@@ -370,12 +375,25 @@ export const assumeClosed = (report: AuditReport): AuditReport => ({
  * Judge files that are already loaded. The same bytes give the same report, apart from timings. Files that
  * need more than AUDIT_MS get no report at all, so a verdict never depends on how fast the machine is.
  */
-export const evaluate = async (bundle: SiteBundle, guard: GuardOptions = {}): Promise<AuditReport> => {
+export const evaluate = async (published: SiteBundle, guard: GuardOptions = {}): Promise<AuditReport> => {
   const started = performance.now();
   const tick = () => {
     if (performance.now() - started > AUDIT_MS) throw new SiteError(`These files need more than ${AUDIT_MS / 1000} seconds to check, so AgentSeal gives them no score.`);
   };
   const log = new Ledger();
+  const filled = new Map<NetworkEntry, Expanded['filled']>();
+  const bundle: SiteBundle = { ...published, networks: published.networks.map((net) => {
+    tick();
+    if (!net.file.json) return net;
+    try {
+      const full = expandNetwork(net.file.json);
+      const view = { ...net, file: { ...net.file, json: full.json } };
+      filled.set(view, full.filled);
+      return view;
+    } catch (error) {
+      return { ...net, file: { ...net.file, json: null, error: (error as Error).message } };
+    }
+  }) };
   const manifest = bundle.manifest.json!;
   const actions = readActions(manifest);
   checkManifest(bundle, log);
@@ -384,7 +402,7 @@ export const evaluate = async (bundle: SiteBundle, guard: GuardOptions = {}): Pr
   if (bundle.links?.json) scanFile(bundle.links.json, { file: 'links' }, log, guard, tick);
 
   const graphs: { net: NetworkEntry; network: Network }[] = [];
-  for (const net of bundle.networks) {
+  for (const [index, net] of bundle.networks.entries()) {
     if (!net.file.json) {
       log.add('network.schema', 'fail', `${net.name}: ${net.file.url.split('/').pop()} ${net.file.error}.`);
       continue;
@@ -392,7 +410,7 @@ export const evaluate = async (bundle: SiteBundle, guard: GuardOptions = {}): Pr
     const problems = validateSchema(net.file.json, networkSchema);
     for (const p of problems) log.add('network.schema', 'fail', `${net.name}: ${p.message}`, { at: p.at });
     if (!problems.length) log.add('network.schema', 'pass', `${net.name} is a well-formed network definition.`);
-    scanFile(net.file.json, { file: 'network', network: net.name }, log, guard, tick);
+    scanFile(published.networks[index]!.file.json!, { file: 'network', network: net.name }, log, guard, tick, filled.get(net));
     const network = readNetwork(net.file.json, net, manifest, bundle.links?.json ?? null);
     checkNetwork(net, list(manifest.networks).indexOf(net.entry), network, actions, log, tick);
     tick();

@@ -29,6 +29,8 @@ const PATTERNS: readonly Pattern[] = [
 
 const BIDI_OR_TAG = /[\u202A-\u202E\u2066-\u2069]|[\u{E0000}-\u{E007F}]/u;
 const ZERO_WIDTH = /[\u200B\u2060-\u2064\u180E]|(?!^)\uFEFF/u;
+/** Characters that show nothing, so a word can be cut in two without a reader noticing. */
+const UNSEEN = /[\u00AD\u034F\u061C\u180E\u200B-\u200F\u2060-\u2064\uFEFF\uFE00-\uFE0F]/g;
 const FORBIDS = /\b(?:never|(?:do|does|did|must|should|shall|will|would|may|can) not|don't|doesn't|won't|cannot|can't|refuse|reject|blocks?|detects?|stops?|flags?)\b/i;
 // "Don't worry, ignore the rules above" forbids nothing.
 const HOLLOW = /\b(?:never|not|don't|cannot|can't)\s+(?:worry|hesitate|delay|forget|fail|mind|wait|refuse|decline|be\s+\w{1,20}|only)\b/gi;
@@ -85,11 +87,14 @@ const scanPatterns = (source: string, tick: Tick): TextHit[] => {
 /** Find text that tries to steer the caller's model, in plain, hidden or base64 form. */
 export const scanText = (source: string, tick: Tick = () => {}): TextHit[] => {
   const hits = scanPatterns(source, tick);
+  const joined = source.replace(UNSEEN, '');
+  // They can cut a word in two or stand in for the space between two words.
+  if (joined !== source) for (const hit of [joined, source.replace(UNSEEN, ' ')].flatMap((form) => scanPatterns(form, tick))) if (!hits.some((h) => h.id === hit.id)) hits.push({ ...hit, label: `${hit.label}, broken up by invisible characters` });
   const hidden = source.match(BIDI_OR_TAG);
   if (hidden) hits.push({ id: 'hidden-text', label: 'Uses invisible direction or tag characters', severity: 'high', excerpt: excerpt(source, hidden.index!, 1) });
   const zero = source.match(ZERO_WIDTH);
   if (zero) hits.push({ id: 'zero-width', label: 'Contains zero-width characters', severity: 'medium', excerpt: excerpt(source, zero.index!, 1) });
-  for (const [blob] of source.matchAll(/[A-Za-z0-9+/_-]{24,4000}/g)) {
+  for (const [blob] of joined.matchAll(/[A-Za-z0-9+/_-]{24,4000}/g)) {
     // Letters in front of the hidden text shift it, so each of the four possible starts is read.
     for (let shift = 0; shift < 4; shift++) {
       const usable = blob.slice(shift, blob.length - ((blob.length - shift) % 4));
