@@ -1,0 +1,109 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://apexweb-adam.github.io/agentseal-web/schema/agent-manifest.schema.json",
+  "title": "Open Agentic Web agent-manifest.json (MVP Profile 0.3)",
+  "type": "object",
+  "required": [
+    "networks"
+  ],
+  "properties": {
+    "brand": {
+      "type": "string"
+    },
+    "networks": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 20,
+      "items": {
+        "type": "object",
+        "required": [
+          "name",
+          "front_man",
+          "hocon"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          },
+          "front_man": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          },
+          "hocon": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          },
+          "description": {
+            "type": "string"
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "sample_queries": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "parameters": {
+            "type": "object",
+            "description": "Optional copy of the front agent's input schema, so a caller can plan a call from the manifest alone."
+          }
+        }
+      }
+    },
+    "llm_router": {
+      "type": "object",
+      "properties": {
+        "base_url": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "byok_router": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "mock": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "publisher_funded": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      }
+    },
+    "allowed_peers": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "peer_policy": {
+      "type": "object"
+    },
+    "actions": {
+      "type": "object",
+      "properties": {
+        "agentTools": {
+          "type": "array"
+        }
+      }
+    }
+  }
+}

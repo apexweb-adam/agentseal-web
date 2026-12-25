@@ -1,0 +1,33 @@
+{
+  "name": "agentseal-web",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "license": "Apache-2.0",
+  "description": "Audit an agentic website, run its agents in a sandbox, and issue a passport anyone can recompute.",
+  "workspaces": [
+    "packages/*"
+  ],
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "dev": "vite --host 127.0.0.1",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p packages/validator",
+    "test": "vitest run",
+    "build": "node scripts/build.ts",
+    "preview": "node scripts/serve.ts",
+    "e2e": "node scripts/e2e.ts",
+    "bench": "node bench/run.ts",
+    "differential": "node scripts/differential.ts"
+  },
+  "devDependencies": {
+    "@fontsource-variable/instrument-sans": "^5.3.1",
+    "@fontsource/commit-mono": "^5.3.1",
+    "@types/node": "^26.6.12",
+    "playwright": "^1.66.1",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6",
+    "vitest": "^5.1.2"
+  }
+}

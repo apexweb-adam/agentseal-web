@@ -1,0 +1,77 @@
+{
+  "brand": "Northwind Courier",
+  "networks": [
+    {
+      "name": "northwind_dispatch",
+      "front_man": "dispatch_desk",
+      "hocon": "./northwind_dispatch.network.json",
+      "description": "Quote, book and track parcels.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "request": {
+            "type": "string"
+          },
+          "weight_kg": {
+            "type": "number"
+          },
+          "postcode": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "request",
+          "weight_kg"
+        ]
+      }
+    }
+  ],
+  "llm_router": {
+    "base_url": "https://api.otari.ai/api/v1",
+    "mock": false,
+    "byok_router": "https://api.otari.ai/api/v1"
+  },
+  "actions": {
+    "version": 1,
+    "agentTools": [
+      "quote_parcel",
+      "track_parcel"
+    ],
+    "definitions": [
+      {
+        "name": "quote_parcel",
+        "effect": "read",
+        "description": "Price a parcel.",
+        "input_schema": {
+          "type": "object",
+          "properties": {
+            "weight_g": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "required": [
+            "weight_g"
+          ]
+        }
+      },
+      {
+        "name": "track_parcel",
+        "effect": "read",
+        "description": "Look up a parcel by its code.",
+        "input_schema": {
+          "type": "object",
+          "properties": {
+            "code": {
+              "type": "string",
+              "minLength": 8
+            }
+          },
+          "required": [
+            "code"
+          ]
+        }
+      }
+    ]
+  }
+}

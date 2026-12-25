@@ -1,0 +1,64 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://apexweb-adam.github.io/agentseal-web/schema/agent-network.schema.json",
+  "title": "Open Agentic Web resolved network definition (MVP Profile 0.3)",
+  "type": "object",
+  "required": [
+    "tools"
+  ],
+  "properties": {
+    "metadata": {
+      "type": "object"
+    },
+    "llm_config": {
+      "type": "object"
+    },
+    "max_steps": {
+      "type": "number",
+      "exclusiveMinimum": 0
+    },
+    "tools": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          },
+          "function": {
+            "type": "object",
+            "properties": {
+              "description": {
+                "type": "string"
+              },
+              "parameters": {
+                "type": "object"
+              }
+            }
+          },
+          "instructions": {
+            "type": "string"
+          },
+          "tools": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "object"
+              ]
+            }
+          },
+          "allow": {
+            "type": "object"
+          }
+        }
+      }
+    }
+  }
+}

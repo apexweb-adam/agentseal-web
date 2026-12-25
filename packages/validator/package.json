@@ -1,0 +1,16 @@
+{
+  "name": "agentseal-validator",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Validate an Open Agentic Web site, run a sandboxed capability handshake, and verify Agent Passports. Library and CLI.",
+  "license": "Apache-2.0",
+  "repository": { "type": "git", "url": "git+https://github.com/apexweb-adam/agentseal-web.git", "directory": "packages/validator" },
+  "homepage": "https://apexweb-adam.github.io/agentseal-web/",
+  "keywords": ["agentic-web", "agents", "manifest", "validator", "verifiable-credentials", "neuro-san"],
+  "engines": { "node": ">=22" },
+  "bin": { "agentseal": "dist/cli.js" },
+  "exports": { ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" } },
+  "files": ["dist", "README.md", "LICENSE", "NOTICE"],
+  "scripts": { "build": "tsc -p tsconfig.build.json" },
+  "dependencies": { "@cfworker/json-schema": "^4.2.0" }
+}

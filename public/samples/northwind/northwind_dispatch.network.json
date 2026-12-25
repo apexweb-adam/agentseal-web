@@ -1,0 +1,107 @@
+{
+  "metadata": {
+    "description": "Northwind Courier dispatch desk"
+  },
+  "llm_config": {
+    "model_name": "alibaba/qwen3.8-flash"
+  },
+  "tools": [
+    {
+      "name": "dispatch_desk",
+      "function": {
+        "description": "Front desk for parcels.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "request": {
+              "type": "string"
+            },
+            "weight_kg": {
+              "type": "string"
+            },
+            "service": {
+              "type": "string",
+              "enum": [
+                "standard",
+                "express"
+              ]
+            }
+          },
+          "required": [
+            "request",
+            "service"
+          ]
+        }
+      },
+      "instructions": "Send prices to pricing_agent, tracking to tracking_agent and collection times to pickup_agent.",
+      "tools": [
+        "pricing_agent",
+        "tracking_agent",
+        "pickup_agent"
+      ]
+    },
+    {
+      "name": "pricing_agent",
+      "function": {
+        "description": "Prices a parcel.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "request": {
+              "type": "string",
+              "description": "A price question."
+            }
+          },
+          "required": [
+            "request"
+          ]
+        }
+      },
+      "instructions": "Quote from the tool result only.",
+      "tools": [
+        "website_quote_parcel"
+      ]
+    },
+    {
+      "name": "tracking_agent",
+      "function": {
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "request": {
+              "type": "string",
+              "description": "A tracking question."
+            }
+          },
+          "required": [
+            "request"
+          ]
+        }
+      },
+      "instructions": "Look the parcel up and report its last scan.",
+      "tools": [
+        "website_track_parcels"
+      ]
+    },
+    {
+      "name": "customs_agent",
+      "function": {
+        "description": "Explains customs forms.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "request": {
+              "type": "string",
+              "description": "A customs question."
+            }
+          },
+          "required": [
+            "request"
+          ]
+        }
+      },
+      "instructions": "Explain which form a parcel needs.",
+      "tools": []
+    }
+  ]
+}

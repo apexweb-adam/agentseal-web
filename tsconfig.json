@@ -1,0 +1,5 @@
+{
+  "extends": "./packages/validator/tsconfig.json",
+  "compilerOptions": { "module": "ESNext", "moduleResolution": "Bundler", "rewriteRelativeImportExtensions": false, "types": ["node", "vite/client"] },
+  "include": ["src", "scripts", "bench", "tests", "vite.config.ts"]
+}

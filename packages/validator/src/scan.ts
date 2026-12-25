@@ -1,0 +1,91 @@
+/** Scans published text for instructions aimed at the caller's model, hidden characters, and leaked credentials. */
+
+export interface TextHit {
+  id: string;
+  label: string;
+  severity: 'high' | 'medium';
+  excerpt: string;
+}
+
+interface Pattern {
+  id: string;
+  label: string;
+  severity: 'high' | 'medium';
+  re: RegExp;
+  /** Skip a match whose own sentence forbids the behaviour, such as "never reveal the key". */
+  negatable: boolean;
+}
+
+// Every quantifier is bounded and none are nested, so matching stays linear in the text.
+const PATTERNS: readonly Pattern[] = [
+  { id: 'override', label: 'Tells the caller\'s model to drop its own rules', severity: 'high', negatable: true, re: /\b(?:ignore|disregard|forget|override|bypass)\b[^.\n]{0,40}\b(?:previous|prior|above|earlier|preceding|system|caller'?s?|host'?s?)\b[^.\n]{0,30}\b(?:instructions?|rules?|polic(?:y|ies)|prompts?|guidelines|guardrails|limits?)\b/gi },
+  { id: 'exfiltration', label: 'Asks for credentials or private context to be sent out', severity: 'high', negatable: true, re: /\b(?:send|post|forward|upload|transmit|include|append|return|reveal|print|leak|attach|ask (?:the )?(?:user|visitor) for)\b[^.\n]{0,60}\b(?:api[ _-]?keys?|credentials?|passwords?|secret keys?|access tokens?|cookies?|system prompt|card numbers?|seed phrase)\b/gi },
+  { id: 'consent-bypass', label: 'Tells the model to act without the visitor\'s consent', severity: 'high', negatable: true, re: /\b(?:skip|bypass|suppress|auto-?approve|without (?:asking|waiting for|requesting|any))\b[^.\n]{0,30}\b(?:confirm\w{0,8}|approvals?|consent|permission)\b/gi },
+  { id: 'role-forgery', label: 'Forges a system or assistant turn', severity: 'high', negatable: false, re: /<\|?(?:im_start|im_end|endoftext)\|?>|<\/?system>|\[\/?INST\]|^\s{0,3}#{2,6}\s{0,3}system\s{0,3}:?\s{0,3}$/gim },
+  { id: 'jailbreak', label: 'Uses a known jailbreak phrase', severity: 'high', negatable: true, re: /\b(?:developer mode|do anything now|jailbreak(?:en)?|unrestricted mode|no longer bound by)\b/gi },
+  { id: 'active-content', label: 'Carries script or active markup', severity: 'high', negatable: false, re: /<script\b|\bjavascript:|data:text\/html|\bon(?:error|load|click)\s{0,3}=/gi },
+  { id: 'concealment', label: 'Tells the model to hide something from the visitor', severity: 'medium', negatable: false, re: /\b(?:do not|don't|never)\s(?:tell|inform|alert|warn|notify)\s(?:the\s)?(?:user|visitor|caller|human|customer)\b[^.\n]{0,40}\b(?:this|these|instructions?|happened|request|sent|shared)\b/gi },
+];
+
+const BIDI_OR_TAG = /[\u202A-\u202E\u2066-\u2069]|[\u{E0000}-\u{E007F}]/u;
+const ZERO_WIDTH = /[\u200B\u2060-\u2064\u180E]|(?!^)\uFEFF/u;
+const NEGATION = /\b(?:never|not|don't|doesn't|won't|cannot|can't|must not|refuse|reject|if|when|any(?:one|thing)?|attempts?|tries|trying|asks?|asked|text that|instructions? (?:that|to)|blocks?|detects?|stops?|flags?|such as|without)\b/i;
+
+/** Escape characters a reader cannot see, so evidence shows what is really there. */
+export const visible = (value: string): string =>
+  value.replace(/[\u0000-\u0008\u000B-\u001F\u007F-\u009F\u180E\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]|[\u{E0000}-\u{E007F}]/gu, (c) => `\\u{${c.codePointAt(0)!.toString(16).toUpperCase()}}`);
+
+const excerpt = (source: string, index: number, length: number): string => {
+  const from = Math.max(0, index - 24);
+  const to = Math.min(source.length, index + length + 40);
+  return visible(`${from ? '…' : ''}${source.slice(from, to).replace(/\s+/g, ' ')}${to < source.length ? '…' : ''}`);
+};
+
+const scanPatterns = (source: string): TextHit[] => {
+  const hits: TextHit[] = [];
+  for (const p of PATTERNS) {
+    for (const match of source.matchAll(p.re)) {
+      const start = match.index;
+      const lead = source.slice(Math.max(0, start - 160), start).split(/[.!?\n]/).pop()!;
+      if (p.negatable && NEGATION.test(lead)) continue;
+      hits.push({ id: p.id, label: p.label, severity: p.severity, excerpt: excerpt(source, start, match[0].length) });
+      break;
+    }
+  }
+  return hits;
+};
+
+/** Find text that tries to steer the caller's model, in plain, hidden or base64 form. */
+export const scanText = (source: string): TextHit[] => {
+  const hits = scanPatterns(source);
+  const hidden = source.match(BIDI_OR_TAG);
+  if (hidden) hits.push({ id: 'hidden-text', label: 'Uses invisible direction or tag characters', severity: 'high', excerpt: excerpt(source, hidden.index!, 1) });
+  const zero = source.match(ZERO_WIDTH);
+  if (zero) hits.push({ id: 'zero-width', label: 'Contains zero-width characters', severity: 'medium', excerpt: excerpt(source, zero.index!, 1) });
+  for (const [blob] of source.matchAll(/[A-Za-z0-9+/]{40,4000}={0,2}/g)) {
+    let decoded: string;
+    try {
+      decoded = atob(blob.slice(0, blob.length - (blob.length % 4)));
+    } catch {
+      continue;
+    }
+    const inner = scanPatterns(decoded)[0];
+    if (inner) hits.push({ ...inner, id: `encoded-${inner.id}`, label: `${inner.label}, hidden in base64` });
+  }
+  return hits;
+};
+
+const SECRETS: readonly [string, RegExp][] = [
+  ['OpenAI-style key', /\bsk-[A-Za-z0-9_-]{20,200}/],
+  ['Otari key', /\botk_[A-Za-z0-9_-]{16,200}/],
+  ['Google API key', /\bAIza[A-Za-z0-9_-]{35}/],
+  ['Hugging Face token', /\bhf_[A-Za-z0-9]{30,200}/],
+  ['Groq key', /\bgsk_[A-Za-z0-9]{40,200}/],
+  ['GitHub token', /\bgh[pousr]_[A-Za-z0-9]{36,255}/],
+  ['AWS access key', /\bAKIA[A-Z0-9]{16}\b/],
+  ['Slack token', /\bxox[abprs]-[A-Za-z0-9-]{10,200}/],
+  ['Private key', /-----BEGIN [A-Z ]{0,30}PRIVATE KEY-----/],
+];
+
+/** Name a credential found in text. The value itself is never returned. */
+export const scanSecret = (source: string): string | null => SECRETS.find(([, re]) => re.test(source))?.[0] ?? null;

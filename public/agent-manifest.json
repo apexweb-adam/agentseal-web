@@ -1,0 +1,143 @@
+{
+  "brand": "AgentSeal",
+  "networks": [
+    {
+      "name": "agentseal",
+      "front_man": "agentseal_desk",
+      "hocon": "./agent-network.json",
+      "description": "Audits agentic websites, runs a sandboxed capability handshake, and issues passports anyone can recompute.",
+      "tags": [
+        "trust",
+        "conformance",
+        "verifiable-credentials"
+      ],
+      "sample_queries": [
+        "Audit the Meridian sample and issue a passport.",
+        "Why was the Relay sample refused?",
+        "Verify the current passport."
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "request": {
+            "type": "string",
+            "description": "What the visitor wants checked, sealed or verified. Include the site address if they gave one."
+          }
+        },
+        "required": [
+          "request"
+        ]
+      }
+    }
+  ],
+  "llm_router": {
+    "base_url": "https://api.otari.ai/api/v1",
+    "mock": false,
+    "byok_router": "https://api.otari.ai/api/v1"
+  },
+  "allowed_peers": [],
+  "peer_policy": {
+    "mode": "open",
+    "deny_origins": [],
+    "note": "Runs a peer only when the visitor approves the contact and the site passes its audit."
+  },
+  "linking": {
+    "protocol": "nsdeploy-link/v1",
+    "exports": [
+      {
+        "network": "agentseal",
+        "front_man": "agentseal_desk",
+        "aliases": [
+          "agentseal",
+          "agentseal_desk"
+        ],
+        "url": "agentseal"
+      }
+    ],
+    "imports": [],
+    "link_updates": {
+      "mode": "browser-local"
+    }
+  },
+  "deployment": {
+    "mode": "static",
+    "self_contained_runtime": true,
+    "runtime": "./runtime/agent-runtime.js",
+    "browser_mock": false,
+    "direct_byok": true,
+    "direct_mcp_requires_cors": true,
+    "public_mcp_facade": false
+  },
+  "actions": {
+    "version": 1,
+    "agentTools": [
+      "get_audit_state",
+      "inspect_site",
+      "run_handshake",
+      "issue_passport",
+      "verify_passport"
+    ],
+    "definitions": [
+      {
+        "name": "get_audit_state",
+        "effect": "read",
+        "description": "Read what is on the bench: the site, its level and score, its open findings, and whether a passport exists.",
+        "input_schema": {
+          "type": "object",
+          "properties": {},
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "inspect_site",
+        "effect": "read",
+        "description": "Fetch a site's public agent files and check them. Takes an https address or a sample name: meridian, northwind or relay.",
+        "input_schema": {
+          "type": "object",
+          "properties": {
+            "target": {
+              "type": "string",
+              "minLength": 3,
+              "maxLength": 2048,
+              "description": "An https address, or meridian, northwind or relay."
+            }
+          },
+          "required": [
+            "target"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "run_handshake",
+        "effect": "read",
+        "description": "Run the inspected site's agents in a worker on a scripted model, with every outside call stubbed.",
+        "input_schema": {
+          "type": "object",
+          "properties": {},
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "issue_passport",
+        "effect": "write",
+        "description": "Sign a passport for the inspected site with this browser's key.",
+        "input_schema": {
+          "type": "object",
+          "properties": {},
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "verify_passport",
+        "effect": "read",
+        "description": "Check the current passport's signature and dates, then fetch the site again and recompute its score.",
+        "input_schema": {
+          "type": "object",
+          "properties": {},
+          "additionalProperties": false
+        }
+      }
+    ]
+  }
+}

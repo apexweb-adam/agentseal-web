@@ -1,0 +1,138 @@
+import { checkUrl, type GuardOptions } from './guard.ts';
+import { LIMITS, parseUntrusted, sha256 } from './json.ts';
+import { isObject, list, text, type JsonObject, type LoadedFile, type NetworkEntry, type SiteBundle } from './types.ts';
+
+export type Fetcher = (url: string, init: { signal: AbortSignal }) => Promise<Response>;
+
+export interface LoadOptions extends GuardOptions {
+  fetch?: Fetcher;
+  timeoutMs?: number;
+}
+
+export class SiteError extends Error {
+  override name = 'SiteError';
+}
+
+/** A browser fetch that sends no cookies, no referrer and no custom header, so it needs no preflight. */
+const publicFetch: Fetcher = (url, { signal }) => fetch(url, { signal, credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store' });
+
+const readBounded = async (response: Response): Promise<Uint8Array<ArrayBuffer>> => {
+  if (Number(response.headers.get('content-length')) > LIMITS.bytes) throw new Error(`larger than ${LIMITS.bytes / 1e6} MB`);
+  if (!response.body) return new Uint8Array(await response.arrayBuffer());
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  const reader = response.body.getReader();
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > LIMITS.bytes) {
+      await reader.cancel();
+      throw new Error(`larger than ${LIMITS.bytes / 1e6} MB`);
+    }
+    chunks.push(value);
+  }
+  const out = new Uint8Array(size);
+  let at = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, at);
+    at += chunk.byteLength;
+  }
+  return out;
+};
+
+const corsOf = (response: Response, url: string): LoadedFile['cors'] => {
+  const header = response.headers.get('access-control-allow-origin');
+  if (header === '*') return 'open';
+  if (header) return 'reader';
+  // A browser hides this header on a cross-origin answer, but only hands the answer over when it was allowed.
+  return typeof location !== 'undefined' && new URL(url).origin !== location.origin ? 'reader' : 'closed';
+};
+
+export const loadFile = async (role: LoadedFile['role'], address: string, options: LoadOptions): Promise<LoadedFile> => {
+  const started = performance.now();
+  const file: LoadedFile = { role, url: address, status: 0, bytes: 0, text: '', json: null, digest: '', ms: 0, cors: 'unknown' };
+  const done = (error?: string): LoadedFile => ({ ...file, ms: performance.now() - started, ...(error ? { error } : {}) });
+  const verdict = checkUrl(address, options);
+  if (!verdict.ok) return done(`not requested: ${verdict.reason}`);
+  try {
+    const response = await (options.fetch ?? publicFetch)(verdict.url.href, { signal: AbortSignal.timeout(options.timeoutMs ?? 10_000) });
+    file.status = response.status;
+    file.url = response.url || verdict.url.href;
+    // A redirect is a new destination, so it passes the same guard (spec §5).
+    const landed = checkUrl(file.url, options);
+    if (!landed.ok) return done(`redirected to a refused address: ${landed.reason}`);
+    if (!response.ok) return done(`answered ${response.status}`);
+    file.cors = corsOf(response, file.url);
+    const bytes = await readBounded(response);
+    file.bytes = bytes.byteLength;
+    file.digest = await sha256(bytes);
+    file.text = new TextDecoder().decode(bytes);
+    const parsed = parseUntrusted(file.text);
+    if (!parsed.ok) return done(parsed.reason);
+    file.json = parsed.value;
+    return done();
+  } catch (error) {
+    const e = error as Error;
+    if (e.name === 'TimeoutError') return done('timed out');
+    return done(e instanceof TypeError ? 'no readable answer: the host is unreachable or does not allow cross-origin reads' : e.message);
+  }
+};
+
+/** Folders that may hold the manifest for a typed address, and the network it names, if any (spec §3.2). */
+const candidates = (url: URL): { base: string; network: string | null }[] => {
+  const path = url.pathname;
+  const folder = `${url.origin}${path.slice(0, path.lastIndexOf('/') + 1)}`;
+  const last = path.slice(path.lastIndexOf('/') + 1);
+  if (!last || last.includes('.')) return [{ base: folder, network: null }];
+  return [
+    { base: folder, network: decodeURIComponent(last) },
+    { base: `${folder}${last}/`, network: null },
+  ];
+};
+
+export const normalizeInput = (raw: string): string => {
+  const value = raw.trim();
+  return /^[a-z][a-z0-9+.-]*:/i.test(value) ? value : `https://${value}`;
+};
+
+/** Fetch a site's manifest, link map and every network file it lists. */
+export const loadSite = async (input: string, options: LoadOptions = {}): Promise<SiteBundle> => {
+  const verdict = checkUrl(normalizeInput(input), options);
+  if (!verdict.ok) throw new SiteError(`AgentSeal will not contact this address: ${verdict.reason}.`);
+  const tried: string[] = [];
+  for (const { base, network } of candidates(verdict.url)) {
+    const manifest = await loadFile('manifest', `${base}agent-manifest.json`, options);
+    const entries = list(manifest.json?.networks).filter(isObject);
+    if (!manifest.json) {
+      tried.push(`${base}agent-manifest.json ${manifest.error}`);
+      continue;
+    }
+    const wanted = network === null ? entries : entries.filter((e) => e.name === network);
+    if (network !== null && !wanted.length) {
+      tried.push(`${base}agent-manifest.json lists no network named "${network}"`);
+      continue;
+    }
+    // Files live beside the manifest that answered, which a redirect may have moved.
+    const home = manifest.url.slice(0, manifest.url.lastIndexOf('/') + 1);
+    const usable = wanted.filter((e) => text(e.hocon)).slice(0, 20);
+    const [links, ...files] = await Promise.all([
+      loadFile('links', `${home}links.json`, options),
+      ...usable.map((entry) => loadFile('network', resolveFile(text(entry.hocon), home), options)),
+    ]);
+    const networks: NetworkEntry[] = usable.map((entry, i) => ({ name: text(entry.name), frontMan: text(entry.front_man), file: files[i]!, entry }));
+    return { base: home, manifest, links: links.status === 404 ? null : links, networks };
+  }
+  throw new SiteError(`No agent-manifest.json found. Tried: ${tried.join('; ')}.`);
+};
+
+const resolveFile = (value: string, base: string): string => {
+  try {
+    // Like the reference runtime, a path is relative to the site folder even when it starts with "/".
+    return /^[a-z][a-z0-9+.-]*:/i.test(value) ? value : new URL(value.replace(/^\/+/, ''), base).href;
+  } catch {
+    return value;
+  }
+};
+
+export const asObject = (value: unknown): JsonObject => (isObject(value) ? value : {});
