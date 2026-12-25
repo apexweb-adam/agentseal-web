@@ -9,7 +9,7 @@
  */
 import {
   Budget, evaluate, loadSite, readActions, readNetwork, runNetwork,
-  type CallContext, type EngineEvent, type Host, type Json, type JsonObject, type Message, type Model, type Network, type OfferedTool, type Outcome, type SiteBundle,
+  type AuditReport, type CallContext, type EngineEvent, type Host, type Json, type JsonObject, type Message, type Model, type Network, type OfferedTool, type Outcome, type SiteBundle,
 } from '../../packages/validator/src/index.ts';
 import { McpClient } from './mcp.ts';
 
@@ -46,6 +46,8 @@ export interface RuntimeOptions {
   link?: (slot: string) => string | null;
   /** Origins that may be fetched without being public https, such as this page's own in development. */
   trustedOrigins?: string[];
+  /** Audits a peer before it runs. Pass one that uses a worker to keep the page responsive. */
+  audit?: (bundle: SiteBundle) => Promise<AuditReport>;
 }
 
 export class AgentRuntime {
@@ -124,7 +126,7 @@ export class AgentRuntime {
     if (!(await this.options.visitor.consent({ origin: new URL(link).origin, purpose: `Run the agent network "${link.split('/').pop()}" in this tab`, detail: request }))) return { status: 'cancelled', reason: 'The visitor declined. Nothing was sent.' };
     const guard = { trustedOrigins: this.options.trustedOrigins ?? [] };
     const bundle = await loadSite(link, guard);
-    const report = await evaluate(bundle, guard);
+    const report = await (this.options.audit?.(bundle) ?? evaluate(bundle, guard));
     if (report.level === 'refused') return { status: 'failed', reason: `the audit refused this site (${report.score}/100), so its agents were not run` };
     const network = AgentRuntime.graph(bundle, decodeURIComponent(link.split('/').pop()!));
     const offered = readActions(bundle.manifest.json!).size;

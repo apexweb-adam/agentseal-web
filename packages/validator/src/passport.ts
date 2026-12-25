@@ -130,7 +130,7 @@ export const verifySignature = async (jwt: string, now = new Date()): Promise<Ve
 };
 
 /** Verify a passport in full: signature, dates, then fetch the site and recompute what it claims. */
-export const verifyPassport = async (jwt: string, options: LoadOptions & { site?: string; now?: Date } = {}): Promise<Verification> => {
+export const verifyPassport = async (jwt: string, options: LoadOptions & { site?: string; now?: Date; audit?: (site: string) => Promise<AuditReport> } = {}): Promise<Verification> => {
   const base = await verifySignature(jwt, options.now);
   if (base.verdict !== 'valid') return base;
   const subject = base.claims!.credentialSubject as JsonObject;
@@ -140,7 +140,7 @@ export const verifyPassport = async (jwt: string, options: LoadOptions & { site?
   if (subject.engine !== ENGINE) return fail('score', 'Score', `Issued by ${text(subject.engine)}. This verifier runs ${ENGINE} and cannot recompute it.`, 'stale');
   let report: AuditReport;
   try {
-    ({ report } = await auditSite(text(subject.id), options));
+    report = options.audit ? await options.audit(text(subject.id)) : (await auditSite(text(subject.id), options)).report;
   } catch (error) {
     return fail('files', 'Files', (error as Error).message, 'stale');
   }

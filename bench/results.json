@@ -1,0 +1,30 @@
+{
+  "directory": {
+    "agree": 0,
+    "total": 0,
+    "date": "2026-12-25"
+  },
+  "faults": {
+    "agree": 0,
+    "total": 0,
+    "date": ""
+  },
+  "latency": {
+    "validate": {
+      "p50": 0,
+      "p95": 0
+    },
+    "handshake": {
+      "p50": 0,
+      "p95": 0
+    },
+    "sign": {
+      "p50": 0,
+      "p95": 0
+    },
+    "verify": {
+      "p50": 0,
+      "p95": 0
+    }
+  }
+}

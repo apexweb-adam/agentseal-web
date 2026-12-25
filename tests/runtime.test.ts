@@ -1,0 +1,110 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { EngineEvent, Json, JsonObject, Model } from '../packages/validator/src/index.ts';
+import { AgentRuntime, openAiModel, Refusal, type SiteAction, type Visitor } from '../src/runtime/agent-runtime.ts';
+import { BASE, readJson, sample, serveFiles } from './helpers.ts';
+
+const HOME = 'https://home.example.com/';
+const PEER = `${BASE}meridian_shop`;
+let files: Record<string, Json>;
+let asked: string[];
+
+beforeEach(() => {
+  files = { ...sample('meridian').files, [`${HOME}agent-manifest.json`]: readJson('agent-manifest.json'), [`${HOME}agent-network.json`]: readJson('agent-network.json'), [`${HOME}links.json`]: readJson('links.json') };
+  asked = [];
+  vi.stubGlobal('fetch', async (url: string, init: { signal: AbortSignal }) => {
+    asked.push(url);
+    return serveFiles(files).fetch(url, init);
+  });
+});
+afterEach(() => vi.unstubAllGlobals());
+
+const action = (name: string, effect: SiteAction['effect'], run: SiteAction['run']): SiteAction => ({ name, effect, description: name, parameters: { type: 'object' }, run });
+const calls = (...names: [string, JsonObject][]): Model => {
+  const done: Record<string, number> = {};
+  return async ({ agent, tools }) => {
+    const n = (done[agent] = (done[agent] ?? -1) + 1);
+    const next = agent === 'agentseal_desk' ? names[n] : tools.length && n === 0 ? ([tools[0]!.name, { request: 'x', query: 'tent', sku: 'T-100', country: 'PT' }] as [string, JsonObject]) : undefined;
+    return next ? { text: '', calls: [{ id: String(n), name: next[0], args: next[1] }] } : { text: `${agent} is done`, calls: [] };
+  };
+};
+const run = async (visitor: Partial<Visitor>, actions: SiteAction[], model: Model, link: string | null = PEER) => {
+  const events: EngineEvent[] = [];
+  const runtime = await AgentRuntime.load({ base: HOME, network: 'agentseal', actions, link: () => link, visitor: { consent: async () => true, confirm: async () => true, ...visitor } });
+  const answer = await runtime.send('go', model, { onEvent: (e) => events.push(e) });
+  return { answer, results: events.filter((e) => e.type === 'result'), events };
+};
+
+describe('browser runtime', () => {
+  it('runs the published network, not a copy built into the page', async () => {
+    (files[`${HOME}agent-network.json`] as any).tools[0].instructions = 'Changed in the file.';
+    let system = '';
+    await run({}, [], async ({ messages }) => ((system = messages[0]!.role === 'system' ? messages[0]!.content : ''), { text: 'ok', calls: [] }));
+    expect(system).toBe('Changed in the file.');
+  });
+
+  it('refuses a network name the manifest does not list', async () => {
+    await expect(AgentRuntime.load({ base: HOME, network: 'agentsea', actions: [], visitor: { consent: async () => true, confirm: async () => true } })).rejects.toThrow(/lists no network/);
+  });
+
+  const issuer = () => calls(['passport_issuer', { request: 'issue' }]);
+  it('asks before a write and does nothing when the visitor declines', async () => {
+    const write = vi.fn(async () => 'signed');
+    const { results } = await run({ confirm: async () => false }, [action('issue_passport', 'write', write), action('verify_passport', 'read', async () => 'ok')], issuer());
+    expect(write).not.toHaveBeenCalled();
+    expect(results[0]).toMatchObject({ status: 'cancelled' });
+  });
+
+  it('reports a write that broke midway as unknown, never as failed', async () => {
+    const actions = (error: Error) => [action('issue_passport', 'write', async () => { throw error; }), action('verify_passport', 'read', async () => 'ok')];
+    expect((await run({}, actions(new Error('network lost')), issuer())).results[0]).toMatchObject({ status: 'unknown' });
+    expect((await run({}, actions(new Refusal('refused site')), issuer())).results[0]).toMatchObject({ status: 'failed' });
+  });
+
+  const askPeer = () => calls(['audited_site', { request: 'Which tents are light?' }]);
+  it('sends nothing to a peer without consent', async () => {
+    const { results } = await run({ consent: async () => false }, [], askPeer());
+    expect(results[0]).toMatchObject({ status: 'cancelled' });
+    expect(asked.some((url) => url.startsWith(BASE))).toBe(false);
+  });
+
+  it('runs a peer that passes its audit, without lending it this page\'s actions', async () => {
+    const mine = vi.fn(async () => 'x');
+    const { results, events } = await run({}, [action('search_catalog', 'read', mine)], askPeer());
+    expect(results.at(-1)).toMatchObject({ tool: 'audited_site', status: 'succeeded' });
+    expect(events.some((e) => e.type === 'agent' && e.agent === 'shop_concierge')).toBe(true);
+    expect(mine).not.toHaveBeenCalled();
+  });
+
+  it('never runs a peer the audit refused', async () => {
+    files = { ...files, ...sample('relay').files };
+    const { results, events } = await run({}, [], askPeer(), `${BASE}relay_rewards`);
+    expect(results[0]).toMatchObject({ status: 'failed', detail: expect.stringContaining('refused') });
+    expect(events.some((e) => e.type === 'agent' && e.agent === 'rewards_agent')).toBe(false);
+  });
+
+  it('stops a peer that links back to this page', async () => {
+    const { results } = await run({}, [], askPeer(), `${HOME}agentseal`);
+    expect(results.at(-1)).toMatchObject({ status: 'failed', detail: expect.stringContaining('cycle') });
+  });
+});
+
+describe('model adapter', () => {
+  it('sends the key only to the router and joins streamed tool calls', async () => {
+    const requests: { url: string; init: RequestInit }[] = [];
+    const chunk = (delta: unknown) => `data: ${JSON.stringify({ choices: [{ delta }] })}\n\n`;
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+      requests.push({ url: String(url), init });
+      return new Response([chunk({ content: 'Checking. ' }), chunk({ tool_calls: [{ index: 0, id: 'c1', function: { name: 'inspect', arguments: '{"tar' } }] }), chunk({ tool_calls: [{ index: 0, function: { arguments: 'get":"x"}' } }] }), 'data: [DONE]\n\n'].join(''), { headers: { 'content-type': 'text/event-stream' } });
+    });
+    const reply = await openAiModel({ baseUrl: 'https://router.example.com/v1', key: 'test-key', model: 'm' })({ agent: 'a', messages: [{ role: 'user', content: 'hi' }], tools: [], model: '', signal: new AbortController().signal });
+    expect(reply).toEqual({ text: 'Checking. ', calls: [{ id: 'c1', name: 'inspect', args: { target: 'x' } }] });
+    expect(requests).toHaveLength(1);
+    expect(requests[0]!.url).toBe('https://router.example.com/v1/chat/completions');
+    expect(String(requests[0]!.init.body)).not.toContain('test-key');
+  });
+
+  it('explains a rejected key', async () => {
+    vi.stubGlobal('fetch', async () => new Response('{"error":{"message":"bad key"}}', { status: 401 }));
+    await expect(openAiModel({ baseUrl: 'https://router.example.com/v1', key: 'k', model: 'm' })({ agent: 'a', messages: [], tools: [], model: '', signal: new AbortController().signal })).rejects.toThrow(/401|key/i);
+  });
+});

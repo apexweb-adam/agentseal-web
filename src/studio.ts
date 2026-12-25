@@ -1,4 +1,4 @@
-import { createIssuer, issuePassport, loadSite, verifyPassport, type AuditReport, type Issuer, type JsonObject, type Repair, type SiteBundle, type Verification } from '../packages/validator/src/index.ts';
+import { b64url, createIssuer, decodePassport, issuePassport, loadSite, verifyPassport, type AuditReport, type Issuer, type Json, type JsonObject, type Repair, type SiteBundle, type Verification } from '../packages/validator/src/index.ts';
 import type { AuditDone, AuditJob } from './audit.worker.ts';
 import workerUrl from './audit.worker.ts?worker&url';
 
@@ -17,9 +17,10 @@ export type StageState = { status: 'waiting' | 'running' | 'done' | 'stopped'; m
 
 export interface Passport {
   jwt: string;
-  /** The passport as issued, kept so a tampered copy can be restored. */
+  /** The passport as issued, kept so an altered copy can be restored. */
   original: string;
-  claims: JsonObject;
+  /** What the visitor did to it, if anything. */
+  altered: 'edited' | 'forged' | null;
   signMs: number;
 }
 
@@ -38,7 +39,8 @@ export interface Bench {
 const waiting = (): Record<Stage, StageState> => ({ fetch: { status: 'waiting' }, validate: { status: 'waiting' }, handshake: { status: 'waiting' }, score: { status: 'waiting' }, passport: { status: 'waiting' } });
 const empty = (): Bench => ({ input: '', phase: 'empty', stages: waiting(), error: null, bundle: null, report: null, repair: null, passport: null, verification: null });
 
-const policy = globalThis.trustedTypes?.createPolicy('agentseal', {
+const { trustedTypes } = globalThis as { trustedTypes?: { createPolicy: (name: string, rules: { createScriptURL: (url: string) => string }) => { createScriptURL: (url: string) => unknown } } };
+const policy = trustedTypes?.createPolicy('agentseal', {
   createScriptURL: (url: string) => {
     if (new URL(url, location.href).origin !== location.origin) throw new TypeError('refused script URL');
     return url;
@@ -48,7 +50,7 @@ const policy = globalThis.trustedTypes?.createPolicy('agentseal', {
 const WORKER_LIMIT_MS = 10_000;
 
 /** Run one audit in a fresh worker, and kill it if the site's files keep it busy too long. */
-const auditInWorker = (job: AuditJob, signal: AbortSignal): Promise<Extract<AuditDone, { ok: true }>> =>
+export const auditInWorker = (job: AuditJob, signal: AbortSignal): Promise<Extract<AuditDone, { ok: true }>> =>
   new Promise((resolve, reject) => {
     const worker = new Worker((policy?.createScriptURL(workerUrl) ?? workerUrl) as string, { type: 'module' });
     const end = (finish: () => void) => {
@@ -64,6 +66,12 @@ const auditInWorker = (job: AuditJob, signal: AbortSignal): Promise<Extract<Audi
     worker.onerror = (event) => end(() => reject(new Error(event.message || 'The audit worker did not start.')));
     worker.postMessage(job);
   });
+
+/** Fetch and audit a site off the main thread. Verification uses it to work a score out again. */
+export const auditInTab = async (site: string): Promise<AuditReport> => {
+  const bundle = await loadSite(site, { trustedOrigins: TRUSTED });
+  return (await auditInWorker({ bundle, trustedOrigins: TRUSTED, repair: false }, AbortSignal.timeout(WORKER_LIMIT_MS))).report;
+};
 
 const timed = async <T>(work: () => Promise<T>): Promise<[T, number]> => {
   const started = performance.now();
@@ -112,7 +120,7 @@ export class Studio {
       this.stage('fetch', { status: 'done', ms: fetchMs, note: `${files} files` });
       at = 'validate';
       this.stage('validate', { status: 'running' });
-      const { report, repair } = await auditInWorker({ bundle, trustedOrigins: TRUSTED }, signal);
+      const { report, repair } = await auditInWorker({ bundle, trustedOrigins: TRUSTED, repair: true }, signal);
       const failed = report.checks.filter((c) => c.status === 'fail').length;
       const settled = report.checks.find((c) => c.id === 'handshake.completes')?.status === 'pass';
       this.set({
@@ -135,31 +143,55 @@ export class Studio {
     }
   }
 
-  async issue(): Promise<Passport> {
+  async issue(): Promise<Passport & { claims: JsonObject }> {
     const { report } = this.bench;
     if (!report) throw new Error('Audit a site first.');
     if (report.level === 'refused') throw new Error('This site was refused, so it gets no passport.');
     this.issuer ??= await createIssuer();
     const [issued, signMs] = await timed(() => issuePassport(report, this.issuer!));
     if (this.bench.report !== report) throw new Error('Another audit replaced this one before the passport was signed.');
-    const passport = { ...issued, original: issued.jwt, signMs };
+    const passport: Passport = { jwt: issued.jwt, original: issued.jwt, altered: null, signMs };
     this.set({ passport, verification: null });
     this.stage('passport', { status: 'done', ms: signMs, note: 'signed' });
-    return passport;
+    return { ...passport, claims: issued.claims };
   }
 
   async verify(): Promise<Verification & { ms: number }> {
     const { passport } = this.bench;
     if (!passport) throw new Error('There is no passport to verify yet.');
-    const [result, ms] = await timed(() => verifyPassport(passport.jwt, { trustedOrigins: TRUSTED }));
+    const [result, ms] = await timed(() => verifyPassport(passport.jwt, { trustedOrigins: TRUSTED, audit: auditInTab }));
     const verification = { ...result, ms };
     if (this.bench.passport?.jwt === passport.jwt) this.set({ verification });
     return verification;
   }
 
-  /** Swap in an edited passport. The signature is left as it was, so verification must catch it. */
-  replacePassport(jwt: string): void {
-    if (this.bench.passport) this.set({ passport: { ...this.bench.passport, jwt }, verification: null });
+  private swap(patch: Pick<Passport, 'jwt' | 'altered'>): Promise<Verification & { ms: number }> {
+    if (!this.bench.passport) throw new Error('There is no passport to change yet.');
+    this.set({ passport: { ...this.bench.passport, ...patch }, verification: null });
+    return this.verify();
+  }
+
+  restore(): Promise<Verification & { ms: number }> {
+    return this.swap({ jwt: this.bench.passport?.original ?? '', altered: null });
+  }
+
+  /** Change one claim and leave the signature alone. The signature check must catch it. */
+  edit(): Promise<Verification & { ms: number }> {
+    const original = this.bench.passport?.original ?? '';
+    const { claims } = decodePassport(original);
+    const subject = claims.credentialSubject as JsonObject;
+    const change: Record<string, Json> = subject.score === 100 ? { id: 'https://impostor.example/' } : { score: 100, level: 'sealed' };
+    const [header, , signature] = original.split('.');
+    const body = b64url.encode(new TextEncoder().encode(JSON.stringify({ ...claims, credentialSubject: { ...subject, ...change } })));
+    return this.swap({ jwt: `${header}.${body}.${signature}`, altered: 'edited' });
+  }
+
+  /** Sign an inflated score with a brand new key. The signature is genuine, so only recomputing the score catches it. */
+  async forge(): Promise<Verification & { ms: number }> {
+    const current = this.bench.report;
+    const target = current && current.score < 100 ? current : await auditInTab(`${BASE}samples/relay/`);
+    const { jwt } = await issuePassport({ ...target, level: 'sealed', score: 100, conformance: 60, behavior: 40 }, await createIssuer());
+    return this.swap({ jwt, altered: 'forged' });
   }
 
   /** The one-click path: everything from fetch to a verified passport. */

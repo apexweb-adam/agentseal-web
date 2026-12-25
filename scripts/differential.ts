@@ -9,6 +9,7 @@
  */
 import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { record } from '../bench/record.ts';
 import { auditSite, type AuditReport } from '../packages/validator/src/index.ts';
 
 interface Saved { url: string; requested: string; status: number; access_control_allow_origin: string | null; text: string | null }
@@ -92,3 +93,4 @@ scores.sort((a, b) => a - b);
 times.sort((a, b) => a - b);
 const at = (list: number[], q: number) => list[Math.min(list.length - 1, Math.floor(list.length * q))] ?? 0;
 console.log(JSON.stringify({ sites: compared, sitesInFullAgreement: agree, checks: tally, levels, medianScore: at(scores, 0.5), auditMs: { p50: +at(times, 0.5).toFixed(2), p95: +at(times, 0.95).toFixed(2) }, onlyAgentSealChecks: Object.fromEntries([...extra].sort()) }, null, 2));
+record({ directory: { agree, total: compared, date: new Date().toISOString().slice(0, 10) } });

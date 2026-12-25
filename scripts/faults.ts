@@ -9,6 +9,7 @@ import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
+import { record } from '../bench/record.ts';
 import { auditSite, type JsonObject } from '../packages/validator/src/index.ts';
 import { serve } from './serve.ts';
 
@@ -83,4 +84,5 @@ for (const { name } of FAULTS) {
   console.log(`${name.padEnd(30)} official ${mine.filter((r) => r.official).length}/${mine.length}  AgentSeal ${mine.filter((r) => r.agentseal).length}/${mine.length}  ${[...new Set(mine.map((r) => r.level))].join(', ')}`);
 }
 console.log(`\n${agree}/${rows.length} verdicts agree`);
+record({ faults: { agree, total: rows.length, date: new Date().toISOString().slice(0, 10) } });
 process.exitCode = agree === rows.length ? 0 : 1;

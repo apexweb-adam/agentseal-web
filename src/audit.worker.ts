@@ -5,7 +5,7 @@ for (const door of ['fetch', 'XMLHttpRequest', 'WebSocket', 'WebSocketStream', '
   Object.defineProperty(self, door, { value: undefined, configurable: false, writable: false });
 }
 
-export interface AuditJob { bundle: SiteBundle; trustedOrigins: string[] }
+export interface AuditJob { bundle: SiteBundle; trustedOrigins: string[]; repair: boolean }
 export type AuditDone = { ok: true; report: AuditReport; repair: { repairs: Repair[]; report: AuditReport } | null } | { ok: false; error: string };
 
 self.onmessage = async ({ data }: MessageEvent<AuditJob>) => {
@@ -13,7 +13,7 @@ self.onmessage = async ({ data }: MessageEvent<AuditJob>) => {
   try {
     const guard = { trustedOrigins: data.trustedOrigins };
     const report = await evaluate(data.bundle, guard);
-    done = { ok: true, report, repair: await draftRepair(data.bundle, report, guard) };
+    done = { ok: true, report, repair: data.repair ? await draftRepair(data.bundle, report, guard) : null };
   } catch (error) {
     done = { ok: false, error: (error as Error).message };
   }
