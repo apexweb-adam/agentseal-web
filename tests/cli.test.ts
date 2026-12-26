@@ -147,9 +147,10 @@ describe('command line', () => {
       site.put((await issuePassport((await auditSite(victim.url, { trustedOrigins: [new URL(victim.url).origin] })).report, await createIssuer())).jwt);
       asked.length = 0;
       const { host } = new URL(victim.url);
-      for (const path of [`/${host}/`, `%2f${host}/`, `%5c${host}/`, `.//${host}/`]) expect(await run('verify', `${site.url}${path}.well-known/agent-passport.jwt`, '--local'), path).toMatchObject({ code: 1, out: expect.stringContaining('issued to') });
-      // A broken escape must not hide the folder either.
-      expect(await run('verify', `${site.url}%2ewell-known/agent-passport.jwt%ZZ`, '--local', '--offline')).toMatchObject({ code: 1, out: expect.stringContaining('issued to') });
+      // The last address has a broken escape, which must not hide the folder either.
+      const paths = [...[`/${host}/`, `%2f${host}/`, `%5c${host}/`, `.//${host}/`].map((path) => `${path}.well-known/agent-passport.jwt`), '%2ewell-known/agent-passport.jwt%ZZ'];
+      const results = await Promise.all(paths.map((path) => run('verify', `${site.url}${path}`, '--local')));
+      expect(results).toEqual(paths.map(() => ({ code: 1, out: expect.stringContaining('issued to') })));
       expect(asked).toEqual([]);
     } finally {
       victim.server.close();
