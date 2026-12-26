@@ -7,6 +7,12 @@ interface Reply {
   error?: { message?: string };
 }
 
+/** What a failed tool says. Plain text stays as it is, because JSON would turn its line breaks into letters. */
+const spoken = (content: Json): string => {
+  const parts = list(content).map((part) => (isObject(part) && part.type === 'text' && typeof part.text === 'string' && Object.keys(part).length === 2 ? part.text : null));
+  return parts.length && !parts.includes(null) ? parts.join('\n') : JSON.stringify(content);
+};
+
 /** A minimal MCP client over Streamable HTTP. The caller has already asked the visitor. */
 export class McpClient {
   private session: string | null = null;
@@ -62,6 +68,6 @@ export class McpClient {
       return { status: 'unknown', reason: `${(error as Error).message}. The call may have taken effect.` };
     }
     if (reply.error) return { status: 'failed', reason: reply.error.message ?? 'the tool returned an error' };
-    return reply.result?.isError ? { status: 'failed', reason: JSON.stringify(reply.result.content ?? null) } : { status: 'succeeded', result: reply.result?.content ?? null };
+    return reply.result?.isError ? { status: 'failed', reason: spoken(reply.result.content ?? null) } : { status: 'succeeded', result: reply.result?.content ?? null };
   }
 }

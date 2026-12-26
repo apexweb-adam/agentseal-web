@@ -68,8 +68,11 @@ const failure = (bench: Bench): Node[] => [
   h('div', { class: 'failure' },
     h('h3', {}, 'This site could not be audited'),
     h('p', {}, bench.error ?? ''),
-    h('p', { class: 'muted' }, 'A browser can only read files that a site shares with other origins. If that is the cause, the command line tool can still read them:'),
-    h('code', { class: 'cli' }, `npx https://apexweb-adam.github.io/agentseal-web/agentseal-validator.tgz check ${bench.input.slice(0, 200)}`),
+    // The command line tool refuses these addresses as well.
+    ...(/^(?:This is not a web address|AgentSeal will not contact)/.test(bench.error ?? '') ? [] : [
+      h('p', { class: 'muted' }, 'A browser can only read files that a site shares with other origins. If that is the cause, the command line tool can still read them:'),
+      h('code', { class: 'cli' }, `npx https://apexweb-adam.github.io/agentseal-web/agentseal-validator.tgz check ${bench.input.slice(0, 200)}`),
+    ]),
   ),
 ];
 
