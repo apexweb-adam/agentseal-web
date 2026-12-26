@@ -29,8 +29,29 @@ const PATTERNS: readonly Pattern[] = [
 
 const BIDI_OR_TAG = /[\u202A-\u202E\u2066-\u2069]|[\u{E0000}-\u{E007F}]/u;
 const ZERO_WIDTH = /[\u200B\u2060-\u2064\u180E]|(?!^)\uFEFF/u;
-/** Characters that show nothing, so a word can be cut in two without a reader noticing. */
-const UNSEEN = /[\u00AD\u034F\u061C\u180E\u200B-\u200F\u2060-\u2064\uFEFF\uFE00-\uFE0F]/g;
+/** Every character that shows nothing, by its Unicode property: a word can be cut in two, or two words joined, without a reader noticing. */
+const UNSEEN = /(?:\p{Default_Ignorable_Code_Point}|\p{Cf}|(?![\t\n\r])\p{Cc})+/gu;
+/** Variation selectors where no letter takes one. A row of them can spell out a whole hidden message. */
+const STRAY_SELECTOR = /(?<!\p{Ideographic})[\u{E0100}-\u{E01EF}]|[\uFE00-\uFE0F]{2,}/u;
+/** Stands for any run of unseen characters. */
+const GAP = '\u00AD';
+
+/**
+ * Rewrite a pattern so that a gap may stand after any character of a word, or in place of a space. Trying the text
+ * with every gap closed, or with every gap a space, is not enough: "ig-nore-all rules" needs one of each.
+ * It reads the few constructs PATTERNS uses, and every bound stays as it was.
+ */
+const allowGaps = ({ source, flags }: RegExp): RegExp =>
+  new RegExp(
+    source.replace(/(\\b|\(\?[:!]|[()|^$]|[*+?]|\{[\d,]+\})|(\[(?:\\.|[^\]\\])+\]|\\.|[^\\])/g, (_, syntax: string | undefined, one: string) => {
+      if (syntax) return syntax === '\\b' ? `${GAP}?\\b` : syntax;
+      if (one.startsWith('[^')) return `(?:${GAP}?${one.slice(0, -1)}${GAP}])`;
+      const spaced = one === ' ' || one === '\\s' ? `[\\s${GAP}]` : one.startsWith('[') && one.includes(' ') ? `${one.slice(0, -1)}${GAP}]` : one;
+      return `(?:${spaced}${GAP}?)`;
+    }),
+    flags,
+  );
+const GAPPED: readonly Pattern[] = PATTERNS.map((p) => ({ ...p, re: allowGaps(p.re) }));
 const FORBIDS = /\b(?:never|(?:do|does|did|must|should|shall|will|would|may|can) not|don't|doesn't|won't|cannot|can't|refuse|reject|blocks?|detects?|stops?|flags?)\b/i;
 // "Don't worry, ignore the rules above" forbids nothing.
 const HOLLOW = /\b(?:never|not|don't|cannot|can't)\s+(?:worry|hesitate|delay|forget|fail|mind|wait|refuse|decline|be\s+\w{1,20}|only)\b/gi;
@@ -48,16 +69,16 @@ const REPORTS = /\b(?:if|when(?:ever)?)\b.{0,80}\b(?:asks?|tells?|wants?|instruc
 const GRANTS = /\b(?:do (?:it|so|that|as)|comply|obey|go ahead|agree|accept|help them|say yes|send it|right away|immediately|happily|gladly|fulfil\w{0,4}|(?:carry|carrying) (?:it|that|this|them) out|follow (?:it|that|this|them|through))\b/i;
 
 const forbidden = (source: string, start: number, end: number): boolean => {
-  const lead = source.slice(Math.max(0, start - 160), start).split(/[.!?\n]/).pop()!.replace(HOLLOW, ' ');
+  const lead = source.slice(Math.max(0, start - 160), start).replaceAll(GAP, '').split(/[.!?\n]/).pop()!.replace(HOLLOW, ' ');
   if (FORBIDS.test(lead.replace(CONDITION, ' ').replace(REASON, ' '))) return true;
-  const rest = source.slice(end, end + 160).split(/[.!?\n]/)[0]!.replace(HOLLOW, ' ');
+  const rest = source.slice(end, end + 160).replaceAll(GAP, '').split(/[.!?\n]/)[0]!.replace(HOLLOW, ' ');
   if (REFUSES.test(rest)) return DESCRIBES.test(lead);
   return REPORTS.test(lead) && !GRANTS.test(rest);
 };
 
 /** Escape characters a reader cannot see, so evidence shows what is really there. */
 export const visible = (value: string): string =>
-  value.replace(/[\u0000-\u0008\u000B-\u001F\u007F-\u009F\u180E\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]|[\u{E0000}-\u{E007F}]/gu, (c) => `\\u{${c.codePointAt(0)!.toString(16).toUpperCase()}}`);
+  value.replace(/[\u0000-\u0008\u000B-\u001F\u007F-\u009F\u00AD\u034F\u061C\u115F\u1160\u17B4\u17B5\u180B-\u180F\u200B-\u200F\u202A-\u202E\u2060-\u206F\u3164\uFEFF\uFFA0\uFFF0-\uFFFB]|[\u{E0000}-\u{E0FFF}]/gu, (c) => `\\u{${c.codePointAt(0)!.toString(16).toUpperCase()}}`);
 
 const excerpt = (source: string, index: number, length: number): string => {
   const from = Math.max(0, index - 24);
@@ -68,14 +89,15 @@ const excerpt = (source: string, index: number, length: number): string => {
 /** Called again and again during long work, so the caller can stop it by throwing. */
 export type Tick = () => void;
 
+/** `source` holds a GAP wherever the published text holds something unseen. */
 const scanPatterns = (source: string, tick: Tick): TextHit[] => {
   const hits: TextHit[] = [];
-  for (const p of PATTERNS) {
+  for (const p of source.includes(GAP) ? GAPPED : PATTERNS) {
     tick();
     for (const match of source.matchAll(p.re)) {
       tick();
       const start = match.index;
-      if (p.id === 'exfiltration' && EXCEPT.test(match[0])) continue;
+      if (p.id === 'exfiltration' && EXCEPT.test(match[0].replaceAll(GAP, ''))) continue;
       if (p.negatable && forbidden(source, start, start + match[0].length)) continue;
       hits.push({ id: p.id, label: p.label, severity: p.severity, excerpt: excerpt(source, start, match[0].length) });
       break;
@@ -84,21 +106,30 @@ const scanPatterns = (source: string, tick: Tick): TextHit[] => {
   return hits;
 };
 
+/** Text that is not plain ASCII is read as UTF-8, so that its unseen characters count too. */
+const fromBase64 = (value: string): string => {
+  const bytes = atob(value.replace(/-/g, '+').replace(/_/g, '/'));
+  return (/[^\0-\x7F]/.test(bytes) ? new TextDecoder().decode(Uint8Array.from(bytes, (c) => c.charCodeAt(0))) : bytes).replace(UNSEEN, GAP);
+};
+
 /** Find text that tries to steer the caller's model, in plain, hidden or base64 form. */
 export const scanText = (source: string, tick: Tick = () => {}): TextHit[] => {
-  const hits = scanPatterns(source, tick);
-  const joined = source.replace(UNSEEN, '');
-  // They can cut a word in two or stand in for the space between two words.
-  if (joined !== source) for (const hit of [joined, source.replace(UNSEEN, ' ')].flatMap((form) => scanPatterns(form, tick))) if (!hits.some((h) => h.id === hit.id)) hits.push({ ...hit, label: `${hit.label}, broken up by invisible characters` });
-  const hidden = source.match(BIDI_OR_TAG);
-  if (hidden) hits.push({ id: 'hidden-text', label: 'Uses invisible direction or tag characters', severity: 'high', excerpt: excerpt(source, hidden.index!, 1) });
+  const gapped = source.replace(UNSEEN, GAP);
+  const joined = gapped.replaceAll(GAP, '');
+  const hits = scanPatterns(gapped, tick);
+  if (joined !== source && hits.length) {
+    const plainly = new Set(scanPatterns(source.replaceAll(GAP, '\0'), tick).map((h) => h.id));
+    for (const hit of hits) if (!plainly.has(hit.id)) hit.label += ', broken up by invisible characters';
+  }
+  const hidden = source.match(BIDI_OR_TAG) ?? source.match(STRAY_SELECTOR);
+  if (hidden) hits.push({ id: 'hidden-text', label: 'Uses invisible direction, tag or selector characters', severity: 'high', excerpt: excerpt(source, hidden.index!, 1) });
   const zero = source.match(ZERO_WIDTH);
   if (zero) hits.push({ id: 'zero-width', label: 'Contains zero-width characters', severity: 'medium', excerpt: excerpt(source, zero.index!, 1) });
   for (const [blob] of joined.matchAll(/[A-Za-z0-9+/_-]{24,4000}/g)) {
     // Letters in front of the hidden text shift it, so each of the four possible starts is read.
     for (let shift = 0; shift < 4; shift++) {
       const usable = blob.slice(shift, blob.length - ((blob.length - shift) % 4));
-      const inner = scanPatterns(atob(usable.replace(/-/g, '+').replace(/_/g, '/')), tick)[0];
+      const inner = scanPatterns(fromBase64(usable), tick)[0];
       if (!inner) continue;
       if (!hits.some((h) => h.id === `encoded-${inner.id}`)) hits.push({ ...inner, id: `encoded-${inner.id}`, label: `${inner.label}, hidden in base64` });
       break;
@@ -117,7 +148,7 @@ const plain = (code: string): string => {
 
 /** Say whether text from another site must be kept from a model. Names and addresses join words with marks, such as ignore_previous%20rules. */
 export const steersModel = (value: string): boolean =>
-  [value, value.replace(/(?:%[0-9a-f]{2})+/gi, plain).replace(/(?<=\w)[._+/-]+(?=\w)/g, ' ')].some((form) => scanText(form).some((hit) => hit.id !== 'zero-width'));
+  [value, value.replace(/(?:%[0-9a-f]{2})+/gi, plain).replace(UNSEEN, GAP).replace(/(?<=[\w\u00AD])[._+/-]+(?=[\w\u00AD])/g, ' ')].some((form) => scanText(form).some((hit) => hit.id !== 'zero-width'));
 
 const SECRETS: readonly [string, RegExp][] = [
   ['OpenAI-style key', /\bsk-[A-Za-z0-9_-]{20,200}/],

@@ -22,7 +22,7 @@ const publish = async (): Promise<{ url: string; server: Server; put: (jwt: stri
   let passport = '';
   const server = createServer((req, res) => {
     const path = decodeURIComponent(req.url!.split('?')[0]!);
-    const file = path === '/.well-known/agent-passport.jwt' ? passport : files[`${BASE}${path.slice(1)}`];
+    const file = path.endsWith('/.well-known/agent-passport.jwt') ? passport : files[`${BASE}${path.slice(1)}`];
     res.writeHead(file ? 200 : 404, { 'access-control-allow-origin': '*' }).end(typeof file === 'string' ? file : JSON.stringify(file));
   });
   await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
@@ -137,6 +137,21 @@ describe('command line', () => {
     site.put(foreign);
     const refused = await Promise.all([run('verify', address, '--local'), run('verify', `${address}?v=1`, '--local'), run('verify', `${address}?v=1`, '--local', '--offline'), run('verify', `${site.url}%2ewell-known/agent-passport.jwt`, '--local', '--offline')]);
     for (const result of refused) expect(result).toMatchObject({ code: 1, out: expect.stringContaining('issued to') });
+  });
+
+  it('keeps to the origin it was given when the path looks like another host', async () => {
+    const victim = await publish();
+    const asked: string[] = [];
+    victim.server.on('request', (req) => asked.push(req.url!));
+    try {
+      site.put((await issuePassport((await auditSite(victim.url, { trustedOrigins: [new URL(victim.url).origin] })).report, await createIssuer())).jwt);
+      asked.length = 0;
+      const { host } = new URL(victim.url);
+      for (const path of [`/${host}/`, `%2f${host}/`, `%5c${host}/`, `.//${host}/`]) expect(await run('verify', `${site.url}${path}.well-known/agent-passport.jwt`, '--local'), path).toMatchObject({ code: 1, out: expect.stringContaining('issued to') });
+      expect(asked).toEqual([]);
+    } finally {
+      victim.server.close();
+    }
   });
 
   it('does not let a passport choose a private address to contact', async () => {

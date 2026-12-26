@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { Budget, BudgetError, DEFAULT_LIMITS, readActions, readNetwork, runHandshake, runNetwork, transition, type EngineEvent, type Host, type JsonObject, type Model } from '../packages/validator/src/index.ts';
 import { auditWith, sample, statusOf } from './helpers.ts';
 
-const graph = (tools: JsonObject[], front = 'a', manifest: JsonObject = {}, extra: JsonObject = {}) => readNetwork({ tools, ...extra }, { name: 'net', frontMan: front }, manifest, null);
+const graph = (tools: JsonObject[], front = 'a', manifest: JsonObject = {}, extra: JsonObject = {}) => readNetwork({ tools, ...extra }, { name: 'net', frontMan: front }, manifest);
 const agent = (name: string, tools: (string | JsonObject)[] = [], extra: JsonObject = {}): JsonObject => ({ name, function: { description: name }, instructions: `Be ${name}.`, tools, ...extra });
 
 describe('handshake state machine', () => {
@@ -22,7 +22,7 @@ describe('handshake state machine', () => {
 describe('capability handshake', () => {
   it('reaches every agent and calls every tool of the conformant sample', async () => {
     const { manifest, network } = sample('meridian');
-    const run = await runHandshake(readNetwork(network, { name: 'meridian_shop', frontMan: 'shop_concierge' }, manifest, null), readActions(manifest));
+    const run = await runHandshake(readNetwork(network, { name: 'meridian_shop', frontMan: 'shop_concierge' }, manifest), readActions(manifest));
     expect(run.state).toBe('settled');
     expect(run.agentsRun).toEqual(['shop_concierge', 'catalog_agent', 'order_agent']);
     expect(run.toolsCalled).toEqual(expect.arrayContaining(['website_search_catalog', 'website_quote_shipping', 'website_place_order']));

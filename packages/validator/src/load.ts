@@ -107,6 +107,8 @@ const parse = async ({ file, bytes }: Download): Promise<LoadedFile> => {
   if (!bytes) return file;
   const read = { ...file, digest: await sha256(bytes), text: new TextDecoder().decode(bytes) };
   const parsed = parseUntrusted(read.text);
+  // The reference runtime reads network files with a parser of its own, which turns these two escapes into the letters b and f.
+  if (parsed.ok && file.role === 'network' && /(?<!\\)(?:\\\\)*\\[bf]/.test(read.text)) return { ...read, error: 'uses the escape \\b or \\f, which callers read as a letter', unjudged: true };
   return parsed.ok ? { ...read, json: parsed.value } : { ...read, error: parsed.reason, ...(parsed.limit ? { unjudged: true } : {}) };
 };
 

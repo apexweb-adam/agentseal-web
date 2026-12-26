@@ -137,7 +137,7 @@ export const verifySignature = async (jwt: string, now = new Date()): Promise<Ve
   }
   if (!step('signature', 'Signature', genuine, genuine ? `P-256 signature by ${did.slice(0, 22)}…` : 'The signature does not match the contents. They were changed after signing.')) return { verdict: 'invalid', steps, claims, report: null };
   const [from, until] = [Date.parse(text(claims.validFrom)), Date.parse(text(claims.validUntil))];
-  const inTime = now.getTime() >= from - 60_000 && now.getTime() < until;
+  const inTime = now.getTime() >= from - 60_000 && now.getTime() < until && from < until && until - from <= VALID_DAYS * 86_400_000;
   step('validity', 'Dates', inTime, Number.isNaN(from) || Number.isNaN(until) ? 'no validity dates' : `${text(claims.validFrom).slice(0, 10)} to ${text(claims.validUntil).slice(0, 10)}`);
   return { verdict: inTime ? 'valid' : 'expired', steps, claims, report: null };
 };

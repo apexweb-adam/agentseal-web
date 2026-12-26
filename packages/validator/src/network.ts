@@ -1,3 +1,4 @@
+import { expandNetwork, type Expanded } from './json.ts';
 import { isObject, list, text, type Json, type JsonObject } from './types.ts';
 
 export type Effect = 'read' | 'write' | 'irreversible' | 'unlabelled';
@@ -65,8 +66,9 @@ export const readActions = (manifest: JsonObject): Map<string, ActionContract> =
   return out;
 };
 
-/** The reference runtime's own test: a host label or a path segment that reads "mcp". */
+/** The reference runtime runs the first test. The second is its older one, which also knows hosts that end in "mcp". */
 export const isMcpUrl = (address: string): boolean => {
+  if (/\/mcp(?:\/|$)|(?:\/\/|\.)mcp\./i.test(address)) return true;
   const url = address.startsWith('//') ? `https:${address}` : address;
   if (!URL.canParse(url)) return false;
   const { hostname, pathname } = new URL(url);
@@ -97,8 +99,24 @@ const classify = (ref: Json, names: Map<string, JsonObject>, actions: Map<string
   return { kind: 'missing', name, reason: 'no agent, tool, link or action has this name' };
 };
 
-/** Turn a published network definition into a graph. Shape errors are the schema check's job, so this skips what it cannot read. */
-export const readNetwork = (json: JsonObject, entry: { name: string; frontMan: string }, manifest: JsonObject, links: JsonObject | null): Network => {
+/** The name links.json knows a network by: as the manifest writes it, spaces included, or its file when it has no name. */
+export const linkKey = (entry: JsonObject): string => String(entry.name || entry.hocon);
+
+/** The links a site's own links.json gives one of its networks. */
+export const publishedLinks = (links: JsonObject | null | undefined, entry: JsonObject): JsonObject => {
+  const networks = Object(links?.networks ?? {}) as JsonObject;
+  // Spread like the reference runtime does it, so a list counts as links named 0, 1 and so on.
+  return Object.hasOwn(networks, linkKey(entry)) ? { ...(networks[linkKey(entry)] as JsonObject) } : {};
+};
+
+/** A network as the reference runtime runs it: its links with those of links.json on top, then its shared definitions filled in. */
+export const networkAsRun = (source: JsonObject, entry: JsonObject, links: JsonObject | null | undefined): Expanded => {
+  const merged = { ...(source.links as JsonObject | undefined), ...publishedLinks(links, entry) };
+  return expandNetwork(Object.keys(merged).length ? { ...source, links: merged } : source);
+};
+
+/** Turn a network, as `networkAsRun` gives it, into a graph. Shape errors are the schema check's job, so this skips what it cannot read. */
+export const readNetwork = (json: JsonObject, entry: { name: string; frontMan: string }, manifest: JsonObject): Network => {
   const actions = readActions(manifest);
   const raw = new Map<string, JsonObject>();
   const duplicates: string[] = [];
@@ -108,8 +126,7 @@ export const readNetwork = (json: JsonObject, entry: { name: string; frontMan: s
     if (raw.has(name)) duplicates.push(name);
     else raw.set(name, item);
   }
-  const published = isObject(links?.networks) && isObject(links.networks[entry.name]) ? (links.networks[entry.name] as JsonObject) : {};
-  const bindings: JsonObject = { ...(isObject(json.links) ? json.links : {}), ...published };
+  const bindings = isObject(json.links) ? json.links : {};
   const slots = new Set(isObject(json.link_slots) ? Object.keys(json.link_slots) : []);
   const agents = new Map<string, AgentSpec>();
   for (const [name, spec] of raw) {

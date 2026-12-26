@@ -166,6 +166,29 @@ describe('repair', () => {
     expect([statusOf(report, check), report.level]).toEqual(['fail', 'refused']);
   });
 
+  it.each<[string, Record<string, string>]>([['/{a}', { a: '/169.254.169.254/latest/meta-data' }], ['{p}{h}{e}', { p: 'http:', h: '//169.254', e: '.169.254/latest' }]])('fills shared definitions into links.json too: %s', async (link, strings) => {
+    const report = await auditWith((s) => { share(s, strings); s.files[`${BASE}links.json`] = { networks: { meridian_shop: { partner: link } } }; });
+    const { findings } = report.checks.find((c) => c.id === 'endpoints.safe')!;
+    expect([report.level, findings[0]]).toMatchObject(['refused', { status: 'fail', fix: { file: 'links', path: ['networks', 'meridian_shop', 'partner'] } }]);
+  });
+
+  it('refuses a network file that the reference runtime reads differently', async () => {
+    const levels = await Promise.all((['"links":{"a":"http://10.0.0.1/x"},"links":{},', '"notes":"\\bypass the approval",', '"notes":"a\\\\\\ford",', '"notes":"C:\\\\bin \\\\\\\\food",'] as const).map(async (extra) => {
+      const { files } = sample('meridian');
+      const at = Object.keys(files).find((f) => f.endsWith('.network.json'))!;
+      return (await auditSite(BASE, serveFiles({ ...files, [at]: JSON.stringify(files[at]).replace('{', `{${extra}`) }))).report.level;
+    }));
+    expect(levels).toEqual(['refused', 'refused', 'refused', 'sealed']);
+  });
+
+  it('refuses a localhost server wherever the reference runtime sees MCP in its address', async () => {
+    for (const path of ['api?x=/mcp', 'api?x=/mcp/run', 'foo.mcp.bar', 'api#foo/mcp', 'MCP/']) expect((await auditWith((s) => { s.network.tools[0].tools.push(`http://localhost:8080/${path}`); })).level, path).toBe('refused');
+  });
+
+  it('refuses a private address with a space in its path in a field made for one', async () => {
+    expect((await auditWith((s) => { s.network.llm_config = { openai_api_base: 'http://169.254.169.254/v1?a=1 2' }; })).level).toBe('refused');
+  });
+
   it('runs a network the way its shared definitions describe it', async () => {
     const report = await auditWith((s) => {
       const name = s.network.tools[1].name as string;

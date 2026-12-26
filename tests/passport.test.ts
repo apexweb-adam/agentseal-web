@@ -100,6 +100,12 @@ describe('Agent Passport', () => {
     expect((await verifySignature(await signRaw(claims, { cty: 'JWT' }))).verdict).toBe('invalid');
   });
 
+  it('does not outlast its 90 days or end before it starts, whatever its signer writes', async () => {
+    const { claims } = await issue();
+    const now = Date.now();
+    for (const [from, until] of [[now, now + 91 * 86_400_000], [now + 30_000, now + 10_000]] as const) expect((await verifySignature(await signRaw({ ...claims, validFrom: new Date(from).toISOString(), validUntil: new Date(until).toISOString() }))).verdict).toBe('expired');
+  });
+
   it('refuses claims nested too deep to read, without crashing', async () => {
     const { claims } = await issue();
     const subject = JSON.stringify(claims.credentialSubject).replace(/}$/, `,"x":${'['.repeat(3000)}${']'.repeat(3000)}}`);

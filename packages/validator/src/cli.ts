@@ -46,6 +46,14 @@ const decodePath = (path: string): string => {
   }
 };
 
+/** Another folder on the origin of an address. Setting the path keeps the origin even when the path starts with "//". */
+const folderOn = (address: string, path: string): string => {
+  const url = new URL(address);
+  url.pathname = path;
+  url.search = url.hash = '';
+  return url.href;
+};
+
 const main = async (): Promise<number> => {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
@@ -85,7 +93,7 @@ const main = async (): Promise<number> => {
       const remote = /^https?:/i.test(target);
       // Whatever follows the path, a passport in a site's .well-known folder is that site's claim about itself.
       const published = remote && /^(.*\/)\.well-known\//i.exec(decodePath(new URL(target).pathname))?.[1];
-      const site = values.site ? siteFolder(normalizeInput(values.site)) : published ? new URL(published, target).href : undefined;
+      const site = values.site ? siteFolder(normalizeInput(values.site)) : published ? folderOn(target, published) : undefined;
       const jwt = remote ? await download(target, optionsFor(target).fetch) : await readFile(target, 'utf8');
       const signed = await verifySignature(jwt);
       if (values.local && !site && !values.offline) throw new Error('verify --local needs --site <url>, so a passport cannot pick a private address for you');

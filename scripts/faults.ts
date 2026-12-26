@@ -84,5 +84,6 @@ for (const { name } of FAULTS) {
   console.log(`${name.padEnd(30)} official ${mine.filter((r) => r.official).length}/${mine.length}  AgentSeal ${mine.filter((r) => r.agentseal).length}/${mine.length}  ${[...new Set(mine.map((r) => r.level))].join(', ')}`);
 }
 console.log(`\n${agree}/${rows.length} verdicts agree`);
-record({ faults: { agree, total: rows.length, date: new Date().toISOString().slice(0, 10) } });
+// The date changes daily, and a check must leave the tree as it found it.
+if (process.argv.includes('--record')) record({ faults: { agree, total: rows.length, date: new Date().toISOString().slice(0, 10) } });
 process.exitCode = agree === rows.length ? 0 : 1;

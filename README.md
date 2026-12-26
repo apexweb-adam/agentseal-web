@@ -58,7 +58,7 @@ agentseal_desk
 
 With no key, a fixed offline planner drives those agents, and the page says so. Add your own key for Otari, OpenAI, OpenRouter or a compatible router and a language model drives the same files. The key stays in memory.
 
-CI runs the official conformance check against every build before it is published.
+`npm run publish-site` builds the site, runs every test and the official file check on it, and only then puts it on the `gh-pages` branch.
 
 ## Work on it
 

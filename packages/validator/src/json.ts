@@ -7,7 +7,36 @@ export type Parsed = { ok: true; value: JsonObject } | { ok: false; reason: stri
 
 const over = (reason: string): Parsed => ({ ok: false, reason, limit: true });
 
-/** Parse untrusted JSON: an object only, bounded in depth and size, with no prototype keys. */
+/**
+ * Find a property that valid JSON names twice in one object. `JSON.parse` keeps the last one, other readers keep
+ * the first or merge both, so such a file says different things to different readers.
+ */
+const namedTwice = (source: string): string | null => {
+  // One entry for every open bracket: the names seen so far in an object, or null in a list.
+  const open: (Set<string> | null)[] = [];
+  let names: Set<string> | null = null;
+  let nameNext = false;
+  for (let i = 0; i < source.length; i++) {
+    const c = source[i];
+    if (c === '"') {
+      const start = i++;
+      while (source[i] !== '"') i += source[i] === '\\' ? 2 : 1;
+      if (!nameNext || !names) continue;
+      const name = JSON.parse(source.slice(start, i + 1)) as string;
+      if (names.has(name)) return name;
+      names.add(name);
+      nameNext = false;
+    } else if (c === '{' || c === '[') {
+      open.push(names);
+      names = c === '{' ? new Set() : null;
+      nameNext = true;
+    } else if (c === '}' || c === ']') names = open.pop()!;
+    else if (c === ',') nameNext = true;
+  }
+  return null;
+};
+
+/** Parse untrusted JSON: an object only, bounded in depth and size, with no prototype keys and no name used twice. */
 export const parseUntrusted = (source: string): Parsed => {
   if (source.length > LIMITS.bytes || utf8(source).byteLength > LIMITS.bytes) return over(`larger than ${LIMITS.bytes / 1e6} MB`);
   let value: Json;
@@ -31,6 +60,8 @@ export const parseUntrusted = (source: string): Parsed => {
         stack.push([item[key]!, depth + 1]);
       }
   }
+  const twice = namedTwice(source);
+  if (twice !== null) return over(`names "${twice.slice(0, 80)}" twice in one object, so two readers can see two different files`);
   return { ok: true, value };
 };
 

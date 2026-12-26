@@ -8,7 +8,7 @@
  *   import { AgentRuntime, openAiModel } from './runtime/agent-runtime.js';
  */
 import {
-  Budget, BudgetError, checkUrl, evaluate, expandNetwork, loadSite, readActions, readNetwork, runNetwork, steersModel,
+  Budget, BudgetError, checkUrl, eachString, evaluate, loadSite, networkAsRun, readActions, readNetwork, runNetwork, steersModel,
   type AuditReport, type CallContext, type EngineEvent, type Host, type Json, type JsonObject, type Message, type Model, type Network, type OfferedTool, type Outcome, type SiteBundle,
 } from '../../packages/validator/src/index.ts';
 import { McpClient } from './mcp.ts';
@@ -68,7 +68,13 @@ const identity = (base: string, name: string): string => {
   }
 };
 
-const steers = (value: Json): boolean => steersModel(JSON.stringify(value));
+/** Reads the words, not their JSON: there a line break is a letter n that hides the word after it. */
+const steers = (value: Json): boolean => {
+  const words: string[] = [];
+  eachString(value, (text) => words.push(text));
+  // An order may be spread over several fields, and a harmless "never" in one field must not excuse the next.
+  return words.some(steersModel) || steersModel(words.join(' '));
+};
 
 /** Words from another site go to this page's model, so ones that try to steer it are held back. */
 const screen = (outcome: Outcome): Outcome =>
@@ -105,7 +111,7 @@ export class AgentRuntime {
     const entry = bundle.networks.find((n) => n.name === name);
     if (!entry) throw new Error(`${bundle.base} lists no network named "${name}"`);
     if (!entry.file.json) throw new Error(`${entry.file.url}: ${entry.file.error}`);
-    return readNetwork(expandNetwork(entry.file.json).json, entry, bundle.manifest.json!, bundle.links?.json ?? null);
+    return readNetwork(networkAsRun(entry.file.json, entry.entry, bundle.links?.json).json, entry, bundle.manifest.json!);
   }
 
   async send(request: string, model: Model, turn: Turn = {}): Promise<string> {

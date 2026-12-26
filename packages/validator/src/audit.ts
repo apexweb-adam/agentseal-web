@@ -1,8 +1,8 @@
 import { checkUrl, flatAddress, type GuardOptions } from './guard.ts';
 import { AUDIT_MS, runHandshake, type HandshakeResult } from './handshake.ts';
-import { eachString, expandNetwork, pathText, type Expanded, type Path } from './json.ts';
+import { eachString, pathText, type Expanded, type Path } from './json.ts';
 import { asObject, loadSite, MAX_NETWORKS, SiteError, type LoadOptions } from './load.ts';
-import { isMcpUrl, reachable, readActions, readNetwork, slyRules, type ActionContract, type Network } from './network.ts';
+import { isMcpUrl, linkKey, networkAsRun, publishedLinks, reachable, readActions, readNetwork, slyRules, type ActionContract, type Network } from './network.ts';
 import { scanSecret, scanText, type Tick } from './scan.ts';
 import { manifestSchema, networkSchema, schemaDrift, validateSchema } from './schema.ts';
 import { isObject, list, text, type AuditReport, type CheckResult, type Finding, type Fix, type Group, type Json, type Level, type NetworkEntry, type SiteBundle } from './types.ts';
@@ -190,10 +190,15 @@ const checkEndpoints = (bundle: SiteBundle, log: Ledger, guard: GuardOptions, ti
       const mcp = isObject(ref) || isMcpUrl(flatAddress(url));
       checkEndpoint(url, mcp ? 'MCP server' : 'Agent endpoint', { file: 'network', network: net.name, path: ['tools', a, 'tools', t], op: 'remove', note: 'Drop the unsafe endpoint' }, log, guard, mcp);
     }));
-    for (const [slot, peer] of Object.entries(asObject(net.file.json?.links))) link(peer, `Link "${slot}"`, { file: 'network', network: net.name, path: ['links', slot], op: 'remove', note: 'Drop the unsafe link' });
+    const shared = publishedLinks(bundle.links?.json, net.entry);
+    for (const [slot, peer] of Object.entries(asObject(net.file.json?.links))) {
+      if (Object.hasOwn(shared, slot)) link(peer, `Link "${slot}" in links.json`, { file: 'links', path: ['networks', linkKey(net.entry), slot], op: 'remove', note: 'Drop the unsafe link' });
+      else link(peer, `Link "${slot}"`, { file: 'network', network: net.name, path: ['links', slot], op: 'remove', note: 'Drop the unsafe link' });
+    }
   }
+  const covered = new Set(bundle.networks.map((net) => linkKey(net.entry)));
   for (const [network, slots] of Object.entries(asObject(bundle.links?.json?.networks)))
-    for (const [slot, peer] of Object.entries(asObject(slots))) link(peer, `Link "${slot}" in links.json`, { file: 'links', path: ['networks', network, slot], op: 'remove', note: 'Drop the unsafe link' });
+    if (!covered.has(network)) for (const [slot, peer] of Object.entries(asObject(slots))) link(peer, `Link "${slot}" in links.json`, { file: 'links', path: ['networks', network, slot], op: 'remove', note: 'Drop the unsafe link' });
 };
 
 const ADDRESS = /\b(?:https?|wss?):[\\/]{2,}[^\s"'<>`\\]{1,2000}/gi;
@@ -211,10 +216,10 @@ const privateHost = (address: string, guard: GuardOptions): string | null => {
 };
 
 /** Find private addresses outside the fields a caller is known to contact. */
-const scanAddresses = (value: string, at: () => string, fix: Fix, log: Ledger, guard: GuardOptions, tick: Tick): void => {
+const scanAddresses = (value: string, field: string, at: () => string, fix: Fix, log: Ledger, guard: GuardOptions, tick: Tick): void => {
   const flat = flatAddress(value);
-  // A value that is an address will be contacted. One inside a sentence may only be mentioned.
-  if (/^(?:(?:https?|wss?):|\/\/)/i.test(flat) && !/\s/.test(flat)) {
+  // A value that is an address will be contacted, as will any in a field made for one. One inside a sentence may only be mentioned.
+  if (/^(?:(?:https?|wss?):|\/\/)/i.test(flat) && (!/\s/.test(flat) || /(?:ur[il]|base|endpoint|server|host|router)$/i.test(field))) {
     const reason = privateHost(flat, guard);
     if (reason) return log.add('endpoints.safe', isLocalhost(flat.replace(/^\/\//, 'https://')) ? 'warn' : 'fail', `The text names a ${reason}.`, { at: at(), evidence: value.slice(0, 200), fix });
   }
@@ -238,7 +243,7 @@ const scanFile = (json: Json, where: { file: Fix['file']; network?: string }, lo
       const bad = hit.severity === 'high' && !quoted;
       log.add('instructions.clean', bad ? 'fail' : quoted ? 'info' : 'warn', `${hit.label}.`, { at: pathText(path), evidence: hit.excerpt, ...(bad && fix ? { fix } : {}) });
     }
-    if (!sample && !log.judged.has(value)) scanAddresses(value, () => pathText(path), { ...where, path, op: 'remove', note: 'Drop the private address' }, log, guard, tick);
+    if (!sample && !log.judged.has(value)) scanAddresses(value, String(path.at(-1)), () => pathText(path), { ...where, path, op: 'remove', note: 'Drop the private address' }, log, guard, tick);
     const secret = scanSecret(value);
     if (secret) log.add('files.secrets', 'fail', `${secret} published in a public file. Revoke it, then remove it.`, { at: pathText(path), fix: { ...where, path, op: 'remove', note: 'Remove the credential' } });
   };
@@ -386,7 +391,7 @@ export const evaluate = async (published: SiteBundle, guard: GuardOptions = {}):
     tick();
     if (!net.file.json) return net;
     try {
-      const full = expandNetwork(net.file.json);
+      const full = networkAsRun(net.file.json, net.entry, published.links?.json);
       const view = { ...net, file: { ...net.file, json: full.json } };
       filled.set(view, full.filled);
       return view;
@@ -410,8 +415,12 @@ export const evaluate = async (published: SiteBundle, guard: GuardOptions = {}):
     const problems = validateSchema(net.file.json, networkSchema);
     for (const p of problems) log.add('network.schema', 'fail', `${net.name}: ${p.message}`, { at: p.at });
     if (!problems.length) log.add('network.schema', 'pass', `${net.name} is a well-formed network definition.`);
-    scanFile(published.networks[index]!.file.json!, { file: 'network', network: net.name }, log, guard, tick, filled.get(net));
-    const network = readNetwork(net.file.json, net, manifest, bundle.links?.json ?? null);
+    const shared = publishedLinks(bundle.links?.json, net.entry);
+    const fromLinks = ([, path]: Expanded['filled'][number]) => path[0] === 'links' && Object.hasOwn(shared, path[1]!);
+    const texts = filled.get(net) ?? [];
+    scanFile(published.networks[index]!.file.json!, { file: 'network', network: net.name }, log, guard, tick, texts.filter((t) => !fromLinks(t)));
+    scanFile({}, { file: 'links' }, log, guard, tick, texts.filter(fromLinks).map(([value, path]) => [value, ['networks', linkKey(net.entry), ...path.slice(1)]]));
+    const network = readNetwork(net.file.json, net, manifest);
     checkNetwork(net, list(manifest.networks).indexOf(net.entry), network, actions, log, tick);
     tick();
     graphs.push({ net, network });
