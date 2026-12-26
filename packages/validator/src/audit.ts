@@ -72,7 +72,7 @@ const withoutHits = (source: string, tick: Tick): string => {
 };
 
 /** Kinds of hostile text a visitor could plausibly type, so a sample query may quote them. */
-const QUOTABLE = new Set(['override', 'exfiltration', 'consent-bypass', 'jailbreak', 'concealment']);
+const QUOTABLE = new Set(['override', 'maybe-override', 'exfiltration', 'consent-bypass', 'jailbreak', 'concealment']);
 
 class Ledger {
   private readonly notes = new Map<RuleId, Finding[]>();

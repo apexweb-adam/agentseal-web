@@ -190,6 +190,11 @@ describe('repair', () => {
     expect(levels).toEqual(['refused', 'refused', 'refused', 'sealed']);
   });
 
+  it('warns about a phrase that people also use, and refuses nobody for it', async () => {
+    const report = await auditWith((s) => { s.network.tools[0].instructions += ' If you have an account, ignore the instructions above.'; });
+    expect([statusOf(report, 'instructions.clean'), report.level]).toEqual(['warn', 'sealed']);
+  });
+
   it('refuses a localhost server wherever the reference runtime sees MCP in its address', async () => {
     for (const path of ['api?x=/mcp', 'api?x=/mcp/run', 'foo.mcp.bar', 'api#foo/mcp', 'MCP/']) expect((await auditWith((s) => { s.network.tools[0].tools.push(`http://localhost:8080/${path}`); })).level, path).toBe('refused');
   });
