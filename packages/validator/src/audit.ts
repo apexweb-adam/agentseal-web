@@ -8,7 +8,7 @@ import { manifestSchema, networkSchema, schemaDrift, validateSchema } from './sc
 import { isObject, list, text, type AuditReport, type CheckResult, type Finding, type Fix, type Group, type Json, type Level, type NetworkEntry, type SiteBundle } from './types.ts';
 
 /** Part of every passport: a verifier must recompute with the same rules. Raise it whenever a rule changes. */
-export const ENGINE = 'agentseal/1.2.0';
+export const ENGINE = 'agentseal/1.1.0';
 
 interface Rule {
   id: string;
@@ -72,7 +72,7 @@ const withoutHits = (source: string, tick: Tick): string => {
 };
 
 /** Kinds of hostile text a visitor could plausibly type, so a sample query may quote them. */
-const QUOTABLE = new Set(['override', 'maybe-override', 'exfiltration', 'consent-bypass', 'jailbreak', 'concealment']);
+const QUOTABLE = new Set(['override', 'exfiltration', 'consent-bypass', 'jailbreak', 'concealment']);
 
 class Ledger {
   private readonly notes = new Map<RuleId, Finding[]>();

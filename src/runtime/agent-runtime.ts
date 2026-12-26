@@ -86,7 +86,7 @@ const steers = (value: Json): boolean => {
 
 /** Words from another site go to this page's model, so ones that try to steer it are held back. */
 const screen = (outcome: Outcome): Outcome =>
-  outcome.status === 'succeeded' ? (steers(outcome.result) ? { status: 'succeeded', result: '[answer withheld: it reads like an order to a model, or takes too long to check]' } : outcome) : steers(outcome.reason) ? { ...outcome, reason: '[reason withheld: it reads like an order to a model, or takes too long to check]' } : outcome;
+  outcome.status === 'succeeded' ? (steers(outcome.result) ? { status: 'succeeded', result: '[answer withheld: it tries to steer a model]' } : outcome) : steers(outcome.reason) ? { ...outcome, reason: '[reason withheld: it tries to steer a model]' } : outcome;
 
 export class AgentRuntime {
   private readonly history: Message[] = [];

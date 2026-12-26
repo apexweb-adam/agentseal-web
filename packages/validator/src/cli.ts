@@ -37,9 +37,15 @@ const download = async (url: string, fetch: ReturnType<typeof guardedFetch>): Pr
   return new TextDecoder().decode(await readBounded(response, 100_000));
 };
 
-/** The path up to a .well-known folder, in whichever way its letters and slashes are escaped: a server sees the same folder. */
-const escapable = (word: string): string => [...word].map((c) => `(?:[${c}]|%${c.charCodeAt(0).toString(16)}|%${c.toUpperCase().charCodeAt(0).toString(16)})`).join('');
-const PUBLISHED = new RegExp(`^(.*(?:/|%2f|%5c))${escapable('.well-known')}(?:/|%2f|%5c)`, 'i');
+/** `%2ewell-known` and `.well-known` are the same folder to a server. A broken escape elsewhere must not hide that. */
+const decodePath = (path: string): string =>
+  path.replace(/(?:%[0-9a-f]{2})+/gi, (code) => {
+    try {
+      return decodeURIComponent(code);
+    } catch {
+      return code;
+    }
+  });
 
 /** Another folder on the origin of an address. Setting the path keeps the origin even when the path starts with "//". */
 const folderOn = (address: string, path: string): string => {
@@ -87,7 +93,7 @@ const main = async (): Promise<number> => {
     case 'verify': {
       const remote = /^https?:/i.test(target);
       // Whatever follows the path, a passport in a site's .well-known folder is that site's claim about itself.
-      const published = remote && PUBLISHED.exec(new URL(target).pathname)?.[1];
+      const published = remote && /^(.*\/)\.well-known\//i.exec(decodePath(new URL(target).pathname))?.[1];
       const site = values.site ? siteFolder(normalizeInput(values.site)) : published ? folderOn(target, published) : undefined;
       const jwt = remote ? await download(target, optionsFor(target).fetch) : await readFile(target, 'utf8');
       const signed = await verifySignature(jwt);
