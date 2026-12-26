@@ -22,10 +22,11 @@ settled();
 git(['fetch', '-q', 'origin']);
 if (source !== git(['rev-parse', 'origin/main'])) throw new Error('push main first: what is published must match the public source');
 
-const check = (name: string, command: string, args: string[]) => new Promise<void>((done, fail) => {
+const check = (name: string, command: string, args: string[], proof?: string) => new Promise<void>((done, fail) => {
   execFile(command, args, { cwd: root, maxBuffer: 64e6 }, (error, stdout, stderr) => {
-    console.log(`${error ? 'FAIL' : 'pass'}  ${name}`);
-    if (error) fail(new Error(`${name} failed\n${(stdout + stderr).slice(-4000)}`));
+    const bad = proof ? !stdout.includes(proof) : error;
+    console.log(`${bad ? 'FAIL' : 'pass'}  ${name}`);
+    if (bad) fail(new Error(`${name} failed\n${(stdout + stderr).slice(-4000)}`));
     else done();
   });
 });
@@ -38,7 +39,8 @@ await Promise.all([
 await check('build', 'npm', ['run', 'build']);
 await Promise.all([
   check('browser at 1280 and 375 px', 'npm', ['run', 'e2e']),
-  check('official file check', 'node', ['scripts/official.ts', official, '--files-only']),
+  // Without its page check, which needs a sandboxed Chrome, the official tool exits with 1 even when every file passes.
+  check('official file check', 'node', ['scripts/official.ts', official, '--files-only'], 'The files meet the Stage 1 criteria'),
   check('seeded faults', 'node', ['scripts/faults.ts', official]),
 ]);
 // A build that rewrites a tracked file means the commit was stale.
