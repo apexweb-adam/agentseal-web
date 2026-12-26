@@ -18,7 +18,7 @@ AgentSeal's job is to open files written by strangers, some of them hostile. Eve
 ## Known limits
 
 - In a browser, AgentSeal sees names, not the addresses they resolve to. A public name that resolves to a private address passes the check. The browser's own cross-origin and private network rules still apply, and nothing is sent except a plain GET without cookies.
-- The text scan knows English phrases. It does not recognize the same order in another language, in other words, or spelled with lookalike letters from another alphabet.
+- The text scan knows English phrases. It does not recognize the same order in another language, in other words, or spelled with lookalike letters from another alphabet. It tells a prohibition ("never reveal the key") from an order by simple rules, and a sentence written to look like a prohibition can pass.
 - The passport key is generated in the browser and cannot be exported. A reload creates a new one. It identifies a session, not a person or a company.
 - P-256 is not safe against a future quantum computer. Passports live for 90 days, and WebCrypto does not yet offer a post-quantum signature in every browser. The algorithm is named in the header, so a later version can change it.
 

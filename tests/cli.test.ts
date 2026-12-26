@@ -21,7 +21,7 @@ const publish = async (): Promise<{ url: string; server: Server; put: (jwt: stri
   const { files } = sample('meridian');
   let passport = '';
   const server = createServer((req, res) => {
-    const path = decodeURIComponent(req.url!.split('?')[0]!);
+    const path = decodeURIComponent(req.url!.split('?')[0]!.replace('%ZZ', ''));
     const file = path.endsWith('/.well-known/agent-passport.jwt') ? passport : files[`${BASE}${path.slice(1)}`];
     res.writeHead(file ? 200 : 404, { 'access-control-allow-origin': '*' }).end(typeof file === 'string' ? file : JSON.stringify(file));
   });
@@ -148,6 +148,8 @@ describe('command line', () => {
       asked.length = 0;
       const { host } = new URL(victim.url);
       for (const path of [`/${host}/`, `%2f${host}/`, `%5c${host}/`, `.//${host}/`]) expect(await run('verify', `${site.url}${path}.well-known/agent-passport.jwt`, '--local'), path).toMatchObject({ code: 1, out: expect.stringContaining('issued to') });
+      // A broken escape must not hide the folder either.
+      expect(await run('verify', `${site.url}%2ewell-known/agent-passport.jwt%ZZ`, '--local', '--offline')).toMatchObject({ code: 1, out: expect.stringContaining('issued to') });
       expect(asked).toEqual([]);
     } finally {
       victim.server.close();

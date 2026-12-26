@@ -37,14 +37,15 @@ const download = async (url: string, fetch: ReturnType<typeof guardedFetch>): Pr
   return new TextDecoder().decode(await readBounded(response, 100_000));
 };
 
-/** `%2ewell-known` and `.well-known` are the same folder to a server. */
-const decodePath = (path: string): string => {
-  try {
-    return decodeURIComponent(path);
-  } catch {
-    return path;
-  }
-};
+/** `%2ewell-known` and `.well-known` are the same folder to a server. A broken escape elsewhere must not hide that. */
+const decodePath = (path: string): string =>
+  path.replace(/(?:%[0-9a-f]{2})+/gi, (code) => {
+    try {
+      return decodeURIComponent(code);
+    } catch {
+      return code;
+    }
+  });
 
 /** Another folder on the origin of an address. Setting the path keeps the origin even when the path starts with "//". */
 const folderOn = (address: string, path: string): string => {

@@ -68,12 +68,20 @@ const identity = (base: string, name: string): string => {
   }
 };
 
-/** Reads the words, not their JSON: there a line break is a letter n that hides the word after it. */
+/** Reads the words, not their JSON: there a line break is a letter n that hides the word after it. Text built to take long is held back too, so the page stays responsive. */
 const steers = (value: Json): boolean => {
   const words: string[] = [];
   eachString(value, (text) => words.push(text));
   // An order may be spread over several fields, and a harmless "never" in one field must not excuse the next.
-  return words.some(steersModel) || steersModel(words.join(' '));
+  const started = performance.now();
+  const tick = () => {
+    if (performance.now() - started > 1000) throw new Error('too slow to check');
+  };
+  try {
+    return [...words, words.join(' ')].some((text) => steersModel(text, tick));
+  } catch {
+    return true;
+  }
 };
 
 /** Words from another site go to this page's model, so ones that try to steer it are held back. */

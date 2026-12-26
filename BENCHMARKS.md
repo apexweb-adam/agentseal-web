@@ -34,7 +34,7 @@ The page has a button that repeats the micro-benchmark on your own machine.
 
 | Test | Same verdict |
 | --- | ---: |
-| Every site in the official directory, on the same saved bytes (2026-12-25) | 321/321 |
+| Every site in the official directory, on the same saved bytes (2026-12-26) | 321/321 |
 | Seeded faults and controls (2026-12-25) | 48/48 |
 
 How this was measured, and what it does not show, is in [docs/METHOD.md](docs/METHOD.md).
