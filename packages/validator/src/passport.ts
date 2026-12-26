@@ -121,8 +121,8 @@ export const verifySignature = async (jwt: string, now = new Date()): Promise<Ve
   }
   const { header, claims } = decoded;
   const did = text(claims.issuer);
-  // The algorithm is fixed here and never taken from the token.
-  const headed = header.alg === 'ES256' && header.typ === 'vc+jwt' && header.cty === 'vc' && header.kid === `${did}#0`;
+  // The algorithm is fixed here and never taken from the token. An extension marked critical must be understood, and we know none.
+  const headed = header.alg === 'ES256' && header.typ === 'vc+jwt' && header.cty === 'vc' && header.kid === `${did}#0` && header.crit === undefined;
   const shaped = headed && list(claims['@context'])[0] === CONTEXT && TYPES.every((t) => list(claims.type).includes(t)) && isObject(claims.credentialSubject);
   // Nobody can hold a passport for a refused site, however honestly it reports the refusal.
   const level = isObject(claims.credentialSubject) ? claims.credentialSubject.level : null;

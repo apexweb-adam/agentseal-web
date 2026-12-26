@@ -8,7 +8,7 @@ import { manifestSchema, networkSchema, schemaDrift, validateSchema } from './sc
 import { isObject, list, text, type AuditReport, type CheckResult, type Finding, type Fix, type Group, type Json, type Level, type NetworkEntry, type SiteBundle } from './types.ts';
 
 /** Part of every passport: a verifier must recompute with the same rules. Raise it whenever a rule changes. */
-export const ENGINE = 'agentseal/1.1.0';
+export const ENGINE = 'agentseal/1.2.0';
 
 interface Rule {
   id: string;

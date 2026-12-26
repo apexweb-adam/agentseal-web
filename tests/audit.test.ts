@@ -80,6 +80,15 @@ describe('scoring', () => {
 });
 
 describe('loading', () => {
+  it.each([['not a url', 'not a web address'], ['', 'not a web address'], ['localhost:3000', 'local'], ['127.0.0.1:8080/x', 'loopback']])('says what is wrong with "%s"', async (input, reason) => {
+    await expect(auditSite(input, serveFiles({}))).rejects.toThrow(reason);
+  });
+  it('reads a host with a port as a host', async () => {
+    const { fetch, asked } = serveFiles({});
+    await expect(auditSite('shop.example.com:8443', { fetch })).rejects.toThrow('No agent-manifest.json');
+    expect(asked[0]).toBe('https://shop.example.com:8443/agent-manifest.json');
+  });
+
   it('finds the manifest from a page address and from a network address', async () => {
     for (const address of ['shop.example.com', 'https://shop.example.com/index.html', 'https://shop.example.com/meridian_shop']) {
       expect((await loadSite(address, serveFiles(sample('meridian').files))).networks[0]!.name).toBe('meridian_shop');

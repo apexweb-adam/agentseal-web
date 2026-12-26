@@ -34,7 +34,7 @@ await Promise.all([
   check('types', 'npm', ['run', 'typecheck']),
   check('tests', 'npm', ['test']),
   check('secrets in files', 'gitleaks', ['dir', '.', '--no-banner', '-c', '.gitleaks.toml']),
-  check('secrets in history', 'gitleaks', ['git', '.', '--no-banner', '-c', '.gitleaks.toml']),
+  check('secrets in history', 'gitleaks', ['git', '.', '--no-banner', '-c', '.gitleaks.toml', '--log-opts=--remotes']),
 ]);
 await check('build', 'npm', ['run', 'build']);
 await Promise.all([

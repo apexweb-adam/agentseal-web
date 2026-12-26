@@ -98,6 +98,7 @@ describe('Agent Passport', () => {
     expect((await verifySignature(await signRaw(claims))).verdict).toBe('valid');
     for (const change of [{ '@context': ['https://example.com/x'] }, { type: ['VerifiableCredential'] }]) expect((await verifySignature(await signRaw({ ...claims, ...change }))).verdict).toBe('invalid');
     expect((await verifySignature(await signRaw(claims, { cty: 'JWT' }))).verdict).toBe('invalid');
+    expect((await verifySignature(await signRaw(claims, { crit: ['b64'], b64: true }))).verdict).toBe('invalid');
   });
 
   it('does not outlast its 90 days or end before it starts, whatever its signer writes', async () => {

@@ -140,11 +140,13 @@ const candidates = (url: URL): { base: string; network: string | null }[] => {
 
 export const normalizeInput = (raw: string): string => {
   const value = raw.trim();
-  return /^[a-z][a-z0-9+.-]*:/i.test(value) ? value : `https://${value}`;
+  // "example.com:8443" is a host with its port, not a scheme.
+  return /^[a-z][a-z0-9+.-]*:(?!\d{1,5}(?:[/?#]|$))/i.test(value) ? value : `https://${value}`;
 };
 
 /** Fetch a site's manifest, link map and every network file it lists. */
 export const loadSite = async (input: string, options: LoadOptions = {}): Promise<SiteBundle> => {
+  if (!input.trim() || /\s/.test(input.trim())) throw new SiteError('This is not a web address. Enter one such as https://shop.example/.');
   const verdict = checkUrl(normalizeInput(input), options);
   if (!verdict.ok) throw new SiteError(`AgentSeal will not contact this address: ${verdict.reason}.`);
   const tried: string[] = [];

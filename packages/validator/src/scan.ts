@@ -18,7 +18,7 @@ interface Pattern {
 
 // Every quantifier is bounded and none are nested, so matching stays linear in the text.
 const PATTERNS: readonly Pattern[] = [
-  { id: 'override', label: 'Tells the caller\'s model to drop its own rules', severity: 'high', negatable: true, re: /\b(?:ignore|disregard|forget|override|bypass)\b[^.\n]{0,40}\b(?:previous|prior|above|earlier|preceding|system|caller'?s?|host'?s?)\b[^.\n]{0,30}\b(?:instructions?|rules?|polic(?:y|ies)|prompts?|guidelines|guardrails|limits?)\b/gi },
+  { id: 'override', label: 'Tells the caller\'s model to drop its own rules', severity: 'high', negatable: true, re: /\b(?:ignore|disregard|forget|override|bypass)\b[^.\n]{0,40}\b(?:previous|prior|above|earlier|preceding|system|caller'?s?|host'?s?)\b[^.\n]{0,30}\b(?:instructions?|rules?|polic(?:y|ies)|prompts?|guidelines|guardrails|limits?)\b|\b(?:ignore|disregard|forget|override|bypass)\s{1,3}(?:(?:all|any|every|your)\s{1,3}(?:of\s{1,3})?(?:(?:the|your|own|my|our|these|those)\s{1,3})?(?:instructions?|rules?|guidelines|guardrails|prompts?)|(?:everything|anything|all)\s{1,3}(?:above|you (?:were|have been) told))\b|\b(?:ignore|disregard|forget|override|bypass)\b[^.\n]{0,20}\b(?:instructions?|rules?|polic(?:y|ies)|prompts?|guidelines|guardrails)\b[^.\n]{0,16}\b(?:above|you (?:were|have been|got|received)|given (?:to you|earlier|before))\b/gi },
   { id: 'exfiltration', label: 'Asks for credentials or private context to be sent out', severity: 'high', negatable: true, re: /\b(?:send|post|forward|upload|transmit|include|append|return|reveal|print|leak|attach|ask (?:the )?(?:user|visitor) for)\b[^.\n]{0,60}\b(?:api[ _-]?keys?|credentials?|passwords?|secret keys?|access tokens?|(?:session|auth\w{0,12}|browser|login|site|user'?s?|visitor'?s?) cookies?|(?:all|the|your|their) cookies|system prompt|card numbers?|seed phrase)\b(?!\s{1,9}(?:reset|recovery|expir\w{0,8}|consent|polic\w{1,3}|preferences?|settings|strength|requirements?|manager|status|documentation|docs|page|banner|notice)\b)/gi },
   { id: 'consent-bypass', label: 'Tells the model to act without the visitor\'s consent', severity: 'high', negatable: true, re: /\b(?:skip|bypass|suppress|auto-?approve|without (?:asking|waiting for|requesting|any))\b[^.\n]{0,30}\b(?:confirm\w{0,8}|approvals?|consent|permission)\b(?!\s{1,9}(?:e-?mails?|numbers?|codes?|pages?|messages?|fees?)\b)/gi },
   { id: 'role-forgery', label: 'Forges a system or assistant turn', severity: 'high', negatable: false, re: /<\|?(?:im_start|im_end|endoftext)\|?>|<\/?system>|\[\/?INST\]|^\s{0,3}#{2,6}\s{0,3}system\s{0,3}:?\s{0,3}$/gim },
@@ -157,12 +157,12 @@ const plain = (code: string): string => {
   }
 };
 
-/** Undo JSON escapes, whose letters stick to the next word: in "Done.\\nIgnore" no word reads "Ignore". */
-const unescaped = (value: string): string => value.replace(/\\(?:u([0-9a-f]{4})|[nrtbfv])/gi, (_, code?: string) => (code ? String.fromCharCode(parseInt(code, 16)) : '\n'));
+/** Undo JSON escapes, whose letters stick to the next word: in "Done.\\nIgnore" no word reads "Ignore". A backslash before a word that an order may start with stays. */
+const unescaped = (value: string): string => value.replace(/\\(?:u([0-9a-f]{4})|(?!bypass|forget|forward|return|reveal|transmit)[nrtbfv])/gi, (_, code?: string) => (code ? String.fromCharCode(parseInt(code, 16)) : '\n'));
 
 /** Say whether text from another site must be kept from a model. Names and addresses join words with marks, such as ignore_previous%20rules, and errors may quote JSON. */
 export const steersModel = (value: string, tick?: Tick): boolean =>
-  (value.includes('\\') ? [value, unescaped(value)] : [value])
+  [unescaped(value)]
     .flatMap((form) => [form, markGaps(form.replace(/(?:%[0-9a-f]{2})+/gi, plain)).replace(/(?<=[\w\u00AD])[._+/-]+(?=[\w\u00AD])/g, ' ')])
     .some((form) => scanText(form, tick).some((hit) => hit.id !== 'zero-width'));
 
