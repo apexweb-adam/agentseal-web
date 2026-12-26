@@ -19,7 +19,8 @@
     "preview": "node scripts/serve.ts",
     "e2e": "node scripts/e2e.ts",
     "bench": "node scripts/e2e.ts --record && node bench/run.ts",
-    "differential": "node scripts/differential.ts"
+    "differential": "node scripts/differential.ts",
+    "publish-site": "node scripts/publish.ts"
   },
   "devDependencies": {
     "@fontsource-variable/instrument-sans": "^5.3.1",

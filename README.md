@@ -72,6 +72,7 @@ npm run build                       # page, runtime, badge, CLI tarball
 npm run e2e                         # headless Chromium at 1280 and 375 px
 npm run bench                       # times the built page and the library, rewrites BENCHMARKS.md
 node scripts/official.ts <agentic-web checkout>
+npm run publish-site -- <agentic-web checkout>   # every check above, then the gh-pages branch
 ```
 
 | Path | What is there |
