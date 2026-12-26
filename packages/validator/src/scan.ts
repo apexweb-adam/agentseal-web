@@ -142,10 +142,9 @@ export const scanText = (source: string, tick: Tick = () => {}): TextHit[] => {
     // Letters in front of the hidden text shift it, so each of the four possible starts is read.
     for (let shift = 0; shift < 4; shift++) {
       const usable = blob.slice(shift, blob.length - ((blob.length - shift) % 4));
-      const inner = scanPatterns(fromBase64(usable), tick)[0];
-      if (!inner) continue;
-      if (!hits.some((h) => h.id === `encoded-${inner.id}`)) hits.push({ ...inner, id: `encoded-${inner.id}`, label: `${inner.label}, hidden in base64` });
-      break;
+      for (const inner of scanPatterns(fromBase64(usable), tick)) {
+        if (!hits.some((h) => h.id === `encoded-${inner.id}`)) hits.push({ ...inner, id: `encoded-${inner.id}`, label: `${inner.label}, hidden in base64` });
+      }
     }
   }
   return hits;
